@@ -1,0 +1,78 @@
+server:
+  port: ${PORT:8081}
+
+spring:
+  application:
+    name: api-gateway
+  cloud:
+    gateway:
+      httpclient:
+        connect-timeout: 10000
+        response-timeout: 150s
+      discovery:
+        locator:
+          enabled: true
+          lower-case-service-id: true
+      routes:
+        # Route Auth, Users & Merchants to auth-service
+        - id: auth-service-auth
+          uri: ${AUTH_SERVICE_URI:lb://auth-service}
+          predicates:
+            - Path=/api/auth/**
+        - id: auth-service-oauth2
+          uri: ${AUTH_SERVICE_URI:lb://auth-service}
+          predicates:
+            - Path=/oauth2/**, /login/oauth2/**
+        - id: auth-service-users
+          uri: ${AUTH_SERVICE_URI:lb://auth-service}
+          predicates:
+            - Path=/api/users/**
+        - id: auth-service-merchants
+          uri: ${AUTH_SERVICE_URI:lb://auth-service}
+          predicates:
+            - Path=/api/merchants/**
+
+        # Route Invoices, Deadlines & Copilot to invoice-service
+        - id: invoice-service-invoices
+          uri: ${INVOICE_SERVICE_URI:lb://invoice-service}
+          predicates:
+            - Path=/api/invoices/**
+        - id: invoice-service-deadlines
+          uri: ${INVOICE_SERVICE_URI:lb://invoice-service}
+          predicates:
+            - Path=/api/deadlines/**
+        - id: invoice-service-copilot
+          uri: ${INVOICE_SERVICE_URI:lb://invoice-service}
+          predicates:
+            - Path=/api/copilot/**
+        - id: invoice-service-sales-invoices
+          uri: ${INVOICE_SERVICE_URI:lb://invoice-service}
+          predicates:
+            - Path=/api/sales-invoices/**
+
+      globalcors:
+        cors-configurations:
+          '[/**]':
+            allowedOriginPatterns: ${CORS_ALLOWED_ORIGINS:*}
+            allowedMethods:
+              - GET
+              - POST
+              - PUT
+              - PATCH
+              - DELETE
+              - OPTIONS
+            allowedHeaders:
+              - "*"
+            allowCredentials: true
+
+eureka:
+  instance:
+    prefer-ip-address: ${EUREKA_PREFER_IP:true}
+    hostname: ${RENDER_EXTERNAL_HOSTNAME:${EUREKA_HOSTNAME:localhost}}
+    non-secure-port-enabled: ${EUREKA_NON_SECURE_PORT_ENABLED:true}
+    secure-port-enabled: ${EUREKA_SECURE_PORT_ENABLED:false}
+  client:
+    enabled: ${EUREKA_CLIENT_ENABLED:true}
+    registryFetchIntervalSeconds: 2
+    service-url:
+      defaultZone: ${EUREKA_CLIENT_SERVICE_URL_DEFAULTZONE:http://localhost:8761/eureka/}
