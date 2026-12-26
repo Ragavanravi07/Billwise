@@ -1,6 +1,7 @@
 FROM maven:3.9-eclipse-temurin-17-alpine AS builder
 WORKDIR /build
 
+COPY docker-maven-settings.xml /root/.m2/settings.xml
 COPY pom.xml .
 COPY common-lib/pom.xml common-lib/
 COPY eureka-server/pom.xml eureka-server/
