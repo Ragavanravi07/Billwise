@@ -71,6 +71,7 @@ eureka:
     hostname: ${RENDER_EXTERNAL_HOSTNAME:${EUREKA_HOSTNAME:localhost}}
     non-secure-port-enabled: ${EUREKA_NON_SECURE_PORT_ENABLED:true}
     secure-port-enabled: ${EUREKA_SECURE_PORT_ENABLED:false}
+    secure-port: ${EUREKA_SECURE_PORT:443}
   client:
     enabled: ${EUREKA_CLIENT_ENABLED:true}
     registryFetchIntervalSeconds: 2
