@@ -7,6 +7,21 @@ spring:
   data:
     mongodb:
       uri: ${SPRING_DATA_MONGODB_URI:mongodb://localhost:27017/billwise}
+  mail:
+    host: ${SPRING_MAIL_HOST:smtp.gmail.com}
+    port: ${SPRING_MAIL_PORT:587}
+    username: ${SPRING_MAIL_USERNAME:}
+    password: ${SPRING_MAIL_PASSWORD:}
+    properties:
+      mail:
+        smtp:
+          auth: true
+          starttls:
+            enable: true
+            required: false
+          connectiontimeout: 5000
+          timeout: 5000
+          writetimeout: 5000
 
 eureka:
   instance:
@@ -27,6 +42,8 @@ billwise:
     secret: ${JWT_SECRET:billwise-super-secret-jwt-signing-key-for-gst-saas-2026-production-grade}
     expiration-ms: ${JWT_EXPIRATION_MS:86400000}
   auth-service-url: ${AUTH_SERVICE_URI:http://localhost:8082}
+  gst-reminders:
+    enabled: ${GST_REMINDERS_ENABLED:true}
 
 gemini:
   api:

@@ -97,6 +97,7 @@ export default function Login({ onBackToLanding, initialView = 'login' }) {
   // Login form state
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [loginInputsUnlocked, setLoginInputsUnlocked] = useState(false);
   const [localError, setLocalError] = useState(null);
   const [loginSuccessBanner, setLoginSuccessBanner] = useState(null);
 
@@ -157,8 +158,32 @@ export default function Login({ onBackToLanding, initialView = 'login' }) {
     role: 'ACCOUNTANT'
   });
   const [regSuccessMsg, setRegSuccessMsg] = useState(null);
+  const [regOtp, setRegOtp] = useState('');
+  const [regOtpSent, setRegOtpSent] = useState(false);
+  const [regEmailVerified, setRegEmailVerified] = useState(false);
+  const [regOtpSending, setRegOtpSending] = useState(false);
+  const [regOtpVerifying, setRegOtpVerifying] = useState(false);
+  const [regOtpDevCode, setRegOtpDevCode] = useState(null);
+  const [regOtpStatusMsg, setRegOtpStatusMsg] = useState(null);
+  const [regOtpCountdown, setRegOtpCountdown] = useState(0);
   const [copiedOtp, setCopiedOtp] = useState(false);
   const [forgotOtp, setForgotOtp] = useState('');
+
+  // Ensure login fields never retain stale values across mount or view transitions
+  useEffect(() => {
+    setUsername('');
+    setPassword('');
+    setShowPassword(false);
+    setLoginInputsUnlocked(false);
+  }, [view]);
+
+  useEffect(() => {
+    let timer;
+    if (regOtpCountdown > 0) {
+      timer = setTimeout(() => setRegOtpCountdown((c) => c - 1), 1000);
+    }
+    return () => clearTimeout(timer);
+  }, [regOtpCountdown]);
 
   // Core Google Login Dispatcher
   const authenticateWithGoogle = useCallback(async (googlePayloadOrEmail, optionalName) => {
@@ -285,10 +310,15 @@ export default function Login({ onBackToLanding, initialView = 'login' }) {
   const handleLoginSubmit = async (e) => {
     e.preventDefault();
     setLocalError(null);
+    const submittedUsername = username.trim();
+    const submittedPassword = password;
     try {
-      await login(username, password);
+      await login(submittedUsername, submittedPassword);
+      setUsername('');
+      setPassword('');
     } catch {
-      // authError handled in context
+      // Clear password field on failed attempt so credentials do not linger
+      setPassword('');
     }
   };
 
@@ -347,8 +377,9 @@ export default function Login({ onBackToLanding, initialView = 'login' }) {
     try {
       await authApi.resetPassword(resetIdentifier.trim(), resetOtp.trim(), resetNewPassword);
       setLoginSuccessBanner('Password reset successful! Please sign in with your new password.');
-      setUsername(resetIdentifier.trim());
-      setPassword(resetNewPassword);
+      setUsername('');
+      setPassword('');
+      setLoginInputsUnlocked(false);
       setView('login');
       // Reset state
       setResetStep('ENTER_IDENTIFIER');
@@ -416,6 +447,51 @@ export default function Login({ onBackToLanding, initialView = 'login' }) {
     }
   };
 
+  const handleSendRegOtp = async () => {
+    setLocalError(null);
+    setRegOtpStatusMsg(null);
+    const cleanEmail = regForm.email.toLowerCase().trim();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setLocalError('Please enter a valid email address first to receive a verification code.');
+      return;
+    }
+
+    setRegOtpSending(true);
+    try {
+      const resp = await authApi.sendOtp(cleanEmail, 'ACCOUNTANT_SIGNUP_VERIFICATION');
+      setRegOtpSent(true);
+      setRegEmailVerified(false);
+      setRegOtpCountdown(resp?.resendCooldownSeconds || 60);
+      setRegOtpDevCode(resp?.devOtp || null);
+      setRegOtpStatusMsg(resp?.message || `6-digit verification code sent to ${cleanEmail}`);
+    } catch (err) {
+      setLocalError(err.message || 'Failed to send email verification code.');
+    } finally {
+      setRegOtpSending(false);
+    }
+  };
+
+  const handleVerifyRegOtp = async () => {
+    setLocalError(null);
+    const cleanEmail = regForm.email.toLowerCase().trim();
+    if (!regOtp || regOtp.trim().length < 4) {
+      setLocalError('Please enter the 6-digit verification code sent to your email.');
+      return;
+    }
+
+    setRegOtpVerifying(true);
+    try {
+      const resp = await authApi.verifyOtp(cleanEmail, regOtp.trim(), 'ACCOUNTANT_SIGNUP_VERIFICATION');
+      setRegEmailVerified(true);
+      setRegOtpStatusMsg(resp?.message || 'Email verified successfully!');
+      setRegOtpDevCode(null);
+    } catch (err) {
+      setLocalError(err.message || 'Invalid or expired email verification code.');
+    } finally {
+      setRegOtpVerifying(false);
+    }
+  };
+
   const handleAccountantRegisterSubmit = async (e) => {
     e.preventDefault();
     setLocalError(null);
@@ -427,6 +503,11 @@ export default function Login({ onBackToLanding, initialView = 'login' }) {
       return;
     }
 
+    if (!regEmailVerified && !regOtp.trim()) {
+      setLocalError('Please verify your email address with the 6-digit OTP code before creating an account.');
+      return;
+    }
+
     try {
       await register({
         adminUsername: cleanAdminUser,
@@ -435,9 +516,23 @@ export default function Login({ onBackToLanding, initialView = 'login' }) {
         email: regForm.email.toLowerCase().trim(),
         phone: regForm.phone.trim(),
         password: regForm.password,
+        emailOtp: regOtp.trim(),
         role: 'ACCOUNTANT'
       });
       setRegSuccessMsg(`Account created! Your request has been sent to Admin @${cleanAdminUser} for approval.`);
+      setRegForm({
+        adminUsername: '',
+        username: '',
+        fullName: '',
+        email: '',
+        phone: '',
+        password: '',
+        role: 'ACCOUNTANT'
+      });
+      setRegOtp('');
+      setRegOtpSent(false);
+      setRegEmailVerified(false);
+      setRegOtpStatusMsg(null);
     } catch (err) {
       setLocalError(err.message || 'Registration failed');
     }
@@ -593,7 +688,7 @@ export default function Login({ onBackToLanding, initialView = 'login' }) {
                 </span>
               </div>
 
-              <form onSubmit={handleLoginSubmit} className="space-y-4">
+              <form onSubmit={handleLoginSubmit} autoComplete="off" className="space-y-4">
                 <div>
                   <label className="text-[11px] font-bold uppercase tracking-wide text-slate-500 mb-1 block">
                     Username or Email
@@ -602,6 +697,11 @@ export default function Login({ onBackToLanding, initialView = 'login' }) {
                     <User className="w-4 h-4 absolute left-3 top-3 text-slate-400" />
                     <input
                       type="text"
+                      name="billwise_login_id"
+                      autoComplete="off"
+                      readOnly={!loginInputsUnlocked}
+                      onFocus={() => setLoginInputsUnlocked(true)}
+                      onPointerDown={() => setLoginInputsUnlocked(true)}
                       required
                       value={username}
                       onChange={(e) => setUsername(e.target.value)}
@@ -621,7 +721,7 @@ export default function Login({ onBackToLanding, initialView = 'login' }) {
                       onClick={() => {
                         setView('forgot_password');
                         setResetStep('ENTER_IDENTIFIER');
-                        setResetIdentifier(username || '');
+                        setResetIdentifier('');
                         setLocalError(null);
                         setResetSuccessMsg(null);
                       }}
@@ -634,6 +734,11 @@ export default function Login({ onBackToLanding, initialView = 'login' }) {
                     <Lock className="w-4 h-4 absolute left-3 top-3 text-slate-400" />
                     <input
                       type={showPassword ? 'text' : 'password'}
+                      name="billwise_login_secret"
+                      autoComplete="new-password"
+                      readOnly={!loginInputsUnlocked}
+                      onFocus={() => setLoginInputsUnlocked(true)}
+                      onPointerDown={() => setLoginInputsUnlocked(true)}
                       required
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
@@ -1068,21 +1173,79 @@ export default function Login({ onBackToLanding, initialView = 'login' }) {
                   </div>
                 </div>
 
-                <div>
-                  <label className="text-[10px] font-bold uppercase text-slate-500 block mb-1">
-                    Email Address *
+                <div className="space-y-2">
+                  <label className="text-[10px] font-bold uppercase text-slate-500 block">
+                    Email Address * (OTP Verification Required)
                   </label>
-                  <div className="relative">
-                    <Mail className="w-3.5 h-3.5 absolute left-3 top-2.5 text-slate-400" />
-                    <input
-                      type="email"
-                      required
-                      placeholder="accountant@company.com"
-                      value={regForm.email}
-                      onChange={(e) => setRegForm({ ...regForm, email: e.target.value })}
-                      className="w-full pl-8 pr-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-slate-900 text-xs focus:border-rose-500 outline-none"
-                    />
+                  <div className="flex gap-2">
+                    <div className="relative flex-1">
+                      <Mail className="w-3.5 h-3.5 absolute left-3 top-2.5 text-slate-400" />
+                      <input
+                        type="email"
+                        required
+                        autoComplete="off"
+                        placeholder="accountant@company.com"
+                        value={regForm.email}
+                        onChange={(e) => {
+                          setRegForm({ ...regForm, email: e.target.value });
+                          setRegEmailVerified(false);
+                          setRegOtpSent(false);
+                          setRegOtp('');
+                          setRegOtpStatusMsg(null);
+                          setRegOtpDevCode(null);
+                        }}
+                        className="w-full pl-8 pr-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-slate-900 text-xs focus:border-rose-500 outline-none"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleSendRegOtp}
+                      disabled={regOtpSending || regOtpCountdown > 0 || !regForm.email.trim()}
+                      className={`px-3 py-2 rounded-xl text-[11px] font-bold whitespace-nowrap border transition ${
+                        regEmailVerified
+                          ? 'bg-emerald-50 text-emerald-700 border-emerald-300'
+                          : 'bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white border-slate-900'
+                      }`}
+                    >
+                      {regEmailVerified ? 'Verified' : regOtpSending ? 'Sending…' : regOtpCountdown > 0 ? `Resend (${regOtpCountdown}s)` : regOtpSent ? 'Resend OTP' : 'Send Code'}
+                    </button>
                   </div>
+
+                  {regOtpSent && !regEmailVerified && (
+                    <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+                      <div className="flex gap-2">
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          maxLength={6}
+                          placeholder="Enter 6-digit email OTP"
+                          value={regOtp}
+                          onChange={(e) => setRegOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                          className="flex-1 px-3 py-1.5 rounded-lg bg-white border border-slate-300 text-slate-900 font-mono text-xs tracking-widest focus:border-rose-500 outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleVerifyRegOtp}
+                          disabled={regOtpVerifying || regOtp.trim().length < 6}
+                          className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-[11px] font-bold transition"
+                        >
+                          {regOtpVerifying ? 'Checking…' : 'Verify Email'}
+                        </button>
+                      </div>
+                      {regOtpDevCode && (
+                        <div className="text-[10px] text-amber-700 font-mono">
+                          Dev OTP Code: <strong>{regOtpDevCode}</strong>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {regOtpStatusMsg && (
+                    <div className={`text-[11px] flex items-center gap-1.5 font-medium ${regEmailVerified ? 'text-emerald-700' : 'text-slate-600'}`}>
+                      <CheckCircle2 className={`w-3.5 h-3.5 shrink-0 ${regEmailVerified ? 'text-emerald-600' : 'text-slate-400'}`} />
+                      <span>{regOtpStatusMsg}</span>
+                    </div>
+                  )}
                 </div>
 
                 <div>
@@ -1093,6 +1256,8 @@ export default function Login({ onBackToLanding, initialView = 'login' }) {
                     <Lock className="w-3.5 h-3.5 absolute left-3 top-2.5 text-slate-400" />
                     <input
                       type="password"
+                      name="billwise_reg_password"
+                      autoComplete="new-password"
                       required
                       minLength={6}
                       placeholder="••••••••"

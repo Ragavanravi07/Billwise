@@ -28,6 +28,7 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -100,26 +101,16 @@ public class MerchantService {
             }
         }
 
-        if (!contactEmail.isBlank() && !isGooglePreVerified) {
-            EmailOtpVerification otpRecord = emailOtpVerificationRepository
-                    .findTopByEmailIgnoreCaseAndPurposeOrderByCreatedAtDesc(contactEmail, "ADMIN_SIGNUP_VERIFICATION")
-                    .orElse(null);
+        if (contactEmail.isBlank()) {
+            throw new BadRequestException("Contact email is mandatory for merchant registration.");
+        }
 
-            if (otpRecord == null) {
-                otpRecord = emailOtpVerificationRepository.findTopByEmailIgnoreCaseOrderByCreatedAtDesc(contactEmail).orElse(null);
-            }
+        if (!isGooglePreVerified) {
+            verifyOrConsumeMerchantSignupOtp(contactEmail, req.getEmailOtp());
+        }
 
-            if (otpRecord != null && !otpRecord.isVerified()) {
-                if (req.getEmailOtp() != null && passwordEncoder.matches(req.getEmailOtp().trim(), otpRecord.getOtpHash())) {
-                    otpRecord.setVerified(true);
-                    otpRecord.setUsed(true);
-                    emailOtpVerificationRepository.save(otpRecord);
-                } else {
-                    throw new BadRequestException("Email (" + contactEmail + ") has not been verified via OTP. Please complete email OTP verification before submitting.");
-                }
-            } else if (otpRecord == null || !otpRecord.isVerified()) {
-                throw new BadRequestException("Email OTP verification is required for " + contactEmail + ". Please click 'Send OTP' and verify.");
-            }
+        if (!adminEmail.isBlank() && !adminEmail.equalsIgnoreCase(contactEmail)) {
+            verifyOrConsumeMerchantSignupOtp(adminEmail, null);
         }
 
         List<String> duplicateWarnings = new ArrayList<>();
@@ -173,6 +164,10 @@ public class MerchantService {
         adminUser.setUpdatedAt(Instant.now());
 
         userRepository.save(adminUser);
+        emailOtpVerificationRepository.deleteByEmailIgnoreCaseAndPurpose(contactEmail, "ADMIN_SIGNUP_VERIFICATION");
+        if (!adminEmail.isBlank() && !adminEmail.equalsIgnoreCase(contactEmail)) {
+            emailOtpVerificationRepository.deleteByEmailIgnoreCaseAndPurpose(adminEmail, "ADMIN_SIGNUP_VERIFICATION");
+        }
 
         VerificationLog logEntry = new VerificationLog();
         logEntry.setMerchantId(savedMerchant.getId());
@@ -545,6 +540,49 @@ public class MerchantService {
                 r.getCreatedAt(),
                 r.getReviewedAt()
         );
+    }
+
+    private void verifyOrConsumeMerchantSignupOtp(String targetEmail, String submittedOtp) {
+        EmailOtpVerification otpRecord = emailOtpVerificationRepository
+                .findTopByEmailIgnoreCaseAndPurposeOrderByCreatedAtDesc(targetEmail, "ADMIN_SIGNUP_VERIFICATION")
+                .orElse(null);
+
+        if (otpRecord == null) {
+            otpRecord = emailOtpVerificationRepository.findTopByEmailIgnoreCaseOrderByCreatedAtDesc(targetEmail).orElse(null);
+        }
+
+        if (otpRecord == null) {
+            throw new BadRequestException("Email OTP verification is required for " + targetEmail + ". Please click 'Send OTP' and verify.");
+        }
+
+        if (otpRecord.isVerified()) {
+            if (otpRecord.getExpiresAt() != null && otpRecord.getExpiresAt().plus(Duration.ofMinutes(20)).isBefore(Instant.now())) {
+                throw new BadRequestException("Email verification for " + targetEmail + " has expired. Please request a new OTP.");
+            }
+            return;
+        }
+
+        if (otpRecord.isUsed() || otpRecord.getExpiresAt() == null || otpRecord.getExpiresAt().isBefore(Instant.now())) {
+            throw new BadRequestException("Invalid or expired email verification code for " + targetEmail + ". Please request a new OTP.");
+        }
+
+        if (otpRecord.getAttemptCount() >= otpRecord.getMaxAttempts()) {
+            throw new BadRequestException("Too many failed verification attempts for " + targetEmail + ". Please request a new OTP.");
+        }
+
+        if (submittedOtp == null || submittedOtp.trim().isEmpty()) {
+            throw new BadRequestException("Email (" + targetEmail + ") has not been verified via OTP. Please complete email OTP verification before submitting.");
+        }
+
+        if (!passwordEncoder.matches(submittedOtp.trim(), otpRecord.getOtpHash())) {
+            otpRecord.setAttemptCount(otpRecord.getAttemptCount() + 1);
+            emailOtpVerificationRepository.save(otpRecord);
+            throw new BadRequestException("Invalid email verification OTP for " + targetEmail + ".");
+        }
+
+        otpRecord.setVerified(true);
+        otpRecord.setUsed(true);
+        emailOtpVerificationRepository.save(otpRecord);
     }
 }
 

@@ -35,9 +35,12 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -61,6 +64,9 @@ public class AuthController {
 
     @Value("${billwise.dev-mode:false}")
     private boolean devMode;
+
+    @Value("${billwise.jwt.secret:billwise-super-secret-jwt-signing-key-for-gst-saas-2026-production-grade}")
+    private String internalSecret;
 
     @PostMapping("/login")
     public ResponseEntity<AuthResponse> login(@Valid @RequestBody AuthRequest request) {
@@ -470,14 +476,18 @@ public class AuthController {
     }
 
 
+    @Transactional
     @PostMapping("/register")
     public ResponseEntity<AuthResponse> register(@Valid @RequestBody RegisterRequest request) {
+        String cleanEmail = request.getEmail().trim().toLowerCase();
         if (userRepository.existsByUsername(request.getUsername())) {
             throw new BadRequestException("Username is already taken");
         }
-        if (userRepository.existsByEmail(request.getEmail())) {
+        if (userRepository.existsByEmail(cleanEmail) || userRepository.findByEmailIgnoreCase(cleanEmail).isPresent()) {
             throw new BadRequestException("Email is already in use");
         }
+
+        verifyOrConsumeSignupOtp(cleanEmail, "ACCOUNTANT_SIGNUP_VERIFICATION", request.getEmailOtp());
 
         Role userRole = request.getRole() != null ? request.getRole() : Role.ACCOUNTANT;
         if (userRole == Role.ADMIN || userRole == Role.SUPER_ADMIN) {
@@ -523,17 +533,19 @@ public class AuthController {
 
         User user = new User();
         user.setUsername(request.getUsername());
-        user.setEmail(request.getEmail());
+        user.setEmail(cleanEmail);
         user.setFullName(request.getFullName() != null && !request.getFullName().trim().isEmpty() ? request.getFullName().trim() : request.getUsername());
         user.setPhone(request.getPhone());
         user.setPassword(passwordEncoder.encode(request.getPassword()));
         user.setRole(userRole);
         user.setMerchantId(merchantId);
         user.setEnabled(true);
+        user.setEmailVerified(true);
         // Accountants start as unverified until their specific Admin accepts their request
         user.setAccountantVerified(userRole != Role.ACCOUNTANT);
 
         User saved = userRepository.save(user);
+        emailOtpVerificationRepository.deleteByEmailIgnoreCaseAndPurpose(cleanEmail, "ACCOUNTANT_SIGNUP_VERIFICATION");
 
         String token = jwtUtils.generateToken(
                 saved.getUsername(),
@@ -611,5 +623,108 @@ public class AuthController {
                 })
                 .collect(Collectors.toList());
         return ResponseEntity.ok(result);
+    }
+
+    @GetMapping("/internal/gst-reminder-recipients")
+    public ResponseEntity<List<Map<String, Object>>> getGstReminderRecipients(
+            @RequestHeader(value = "X-Internal-Secret", required = false) String suppliedSecret) {
+        if (suppliedSecret == null || internalSecret == null || internalSecret.isBlank()
+                || !MessageDigest.isEqual(
+                        suppliedSecret.getBytes(StandardCharsets.UTF_8),
+                        internalSecret.getBytes(StandardCharsets.UTF_8))) {
+            throw new UnauthorizedException("Invalid internal service secret.");
+        }
+
+        Map<String, Merchant> merchantsById = merchantRepository.findAll().stream()
+                .filter(m -> m.getStatus() == MerchantStatus.VERIFIED || m.getStatus() == MerchantStatus.PENDING_VERIFICATION)
+                .collect(Collectors.toMap(Merchant::getId, m -> m, (a, b) -> a, LinkedHashMap::new));
+
+        Map<String, List<User>> usersByMerchant = userRepository.findAll().stream()
+                .filter(User::isEnabled)
+                .filter(u -> u.getMerchantId() != null && merchantsById.containsKey(u.getMerchantId()))
+                .filter(u -> u.getRole() == Role.ADMIN || (u.getRole() == Role.ACCOUNTANT && u.isAccountantVerified()))
+                .filter(u -> u.getEmail() != null && !u.getEmail().isBlank())
+                .filter(u -> u.getSettings() == null || (u.getSettings().isEmailAlerts() && u.getSettings().isDeadlineReminders()))
+                .collect(Collectors.groupingBy(User::getMerchantId, LinkedHashMap::new, Collectors.toList()));
+
+        List<Map<String, Object>> recipients = new java.util.ArrayList<>();
+        for (Map.Entry<String, Merchant> entry : merchantsById.entrySet()) {
+            String merchantId = entry.getKey();
+            Merchant merchant = entry.getValue();
+            String tradeName = merchant.getTradeName() != null && !merchant.getTradeName().isBlank()
+                    ? merchant.getTradeName() : merchant.getLegalName();
+
+            java.util.Set<String> seenEmails = new java.util.HashSet<>();
+            List<User> merchantUsers = usersByMerchant.getOrDefault(merchantId, List.of());
+            for (User u : merchantUsers) {
+                String normalizedEmail = u.getEmail().trim().toLowerCase();
+                if (seenEmails.add(normalizedEmail)) {
+                    Map<String, Object> item = new LinkedHashMap<>();
+                    item.put("merchantId", merchantId);
+                    item.put("tradeName", tradeName);
+                    item.put("email", u.getEmail().trim());
+                    item.put("username", u.getUsername());
+                    item.put("role", u.getRole().name());
+                    recipients.add(item);
+                }
+            }
+
+            if (seenEmails.isEmpty() && merchant.getContactEmail() != null && !merchant.getContactEmail().isBlank()) {
+                Map<String, Object> fallback = new LinkedHashMap<>();
+                fallback.put("merchantId", merchantId);
+                fallback.put("tradeName", tradeName);
+                fallback.put("email", merchant.getContactEmail().trim());
+                fallback.put("username", merchant.getAdminUsername());
+                fallback.put("role", "MERCHANT_CONTACT");
+                recipients.add(fallback);
+            }
+        }
+
+        return ResponseEntity.ok(recipients);
+    }
+
+    private void verifyOrConsumeSignupOtp(String cleanEmail, String purpose, String submittedOtp) {
+        EmailOtpVerification otpRecord = emailOtpVerificationRepository
+                .findTopByEmailIgnoreCaseAndPurposeOrderByCreatedAtDesc(cleanEmail, purpose)
+                .orElse(null);
+
+        if (otpRecord == null) {
+            otpRecord = emailOtpVerificationRepository
+                    .findTopByEmailIgnoreCaseOrderByCreatedAtDesc(cleanEmail)
+                    .orElse(null);
+        }
+
+        if (otpRecord == null) {
+            throw new BadRequestException("Email verification is required before creating an account. Please verify your email with the 6-digit OTP code.");
+        }
+
+        if (otpRecord.isVerified()) {
+            if (otpRecord.getExpiresAt() != null && otpRecord.getExpiresAt().plus(Duration.ofMinutes(20)).isBefore(Instant.now())) {
+                throw new BadRequestException("Your email verification has expired. Please request and verify a new code.");
+            }
+            return;
+        }
+
+        if (otpRecord.isUsed() || otpRecord.getExpiresAt() == null || otpRecord.getExpiresAt().isBefore(Instant.now())) {
+            throw new BadRequestException("Invalid or expired email verification code. Please request a new code.");
+        }
+
+        if (otpRecord.getAttemptCount() >= otpRecord.getMaxAttempts()) {
+            throw new BadRequestException("Too many failed verification attempts. Please request a new verification code.");
+        }
+
+        if (submittedOtp == null || submittedOtp.trim().isEmpty()) {
+            throw new BadRequestException("Email (" + cleanEmail + ") has not been verified via OTP. Please verify your email before creating an account.");
+        }
+
+        if (!passwordEncoder.matches(submittedOtp.trim(), otpRecord.getOtpHash())) {
+            otpRecord.setAttemptCount(otpRecord.getAttemptCount() + 1);
+            emailOtpVerificationRepository.save(otpRecord);
+            throw new BadRequestException("Incorrect email verification code. Please check your inbox and try again.");
+        }
+
+        otpRecord.setVerified(true);
+        otpRecord.setUsed(true);
+        emailOtpVerificationRepository.save(otpRecord);
     }
 }

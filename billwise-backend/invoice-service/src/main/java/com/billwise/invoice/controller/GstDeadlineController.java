@@ -23,17 +23,22 @@ public class GstDeadlineController {
     }
 
     @GetMapping("/personalized")
-    public ResponseEntity<Map<String, Object>> getPersonalizedDeadlines(@AuthenticationPrincipal AuthenticatedUser user) {
-        return ResponseEntity.ok(gstDeadlineService.getPersonalizedDeadlines(user));
+    public ResponseEntity<Map<String, Object>> getPersonalizedDeadlines(
+            @AuthenticationPrincipal AuthenticatedUser user,
+            @RequestHeader(value = "Authorization", required = false) String authHeader
+    ) {
+        return ResponseEntity.ok(gstDeadlineService.getPersonalizedDeadlines(user, authHeader));
     }
 
-    @PostMapping("/trigger-reminder-test")
-    public ResponseEntity<Map<String, Object>> triggerTestReminder(@AuthenticationPrincipal AuthenticatedUser user) {
-        boolean sent = gstDeadlineService.triggerTestReminder(user);
-        return ResponseEntity.ok(Map.of(
-                "success", sent,
-                "message", "Test statutory 3-day GST deadline reminder dispatched successfully!"
-        ));
+    @PostMapping({"/trigger-reminder-test", "/send-reminder"})
+    public ResponseEntity<Map<String, Object>> triggerTestReminder(
+            @AuthenticationPrincipal AuthenticatedUser user,
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
+            @RequestBody(required = false) Map<String, Object> body
+    ) {
+        String email = body != null && body.get("email") != null ? String.valueOf(body.get("email")) : null;
+        Map<String, Object> result = gstDeadlineService.triggerFilingReminder(user, authHeader, email);
+        return ResponseEntity.ok(result);
     }
 
     @PutMapping("/preferences")
@@ -41,10 +46,13 @@ public class GstDeadlineController {
             @AuthenticationPrincipal AuthenticatedUser user,
             @RequestBody Map<String, Object> body
     ) {
-        Boolean reminders = body.containsKey("emailRemindersEnabled") ? (Boolean) body.get("emailRemindersEnabled") : null;
-        String frequency = body.containsKey("filingFrequency") ? (String) body.get("filingFrequency") : null;
+        Boolean reminders = body.get("emailRemindersEnabled") instanceof Boolean b ? b : null;
+        String frequency = body.get("filingFrequency") != null ? String.valueOf(body.get("filingFrequency")) : null;
+        String customReminderEmail = body.containsKey("customReminderEmail")
+                ? (body.get("customReminderEmail") != null ? String.valueOf(body.get("customReminderEmail")) : "")
+                : null;
 
-        Map<String, Object> updated = gstDeadlineService.updateDeadlinePreferences(user, reminders, frequency);
+        Map<String, Object> updated = gstDeadlineService.updateDeadlinePreferences(user, reminders, frequency, customReminderEmail);
         return ResponseEntity.ok(updated);
     }
 }

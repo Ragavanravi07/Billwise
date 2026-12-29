@@ -49,6 +49,8 @@ public class AuthDtos {
 
         private String adminUsername;
 
+        private String emailOtp;
+
         private Role role = Role.ACCOUNTANT;
     }
 

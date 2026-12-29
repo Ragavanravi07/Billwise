@@ -14,6 +14,7 @@ import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
+import org.springframework.web.client.HttpStatusCodeException;
 import org.springframework.web.client.RestTemplate;
 
 import java.time.Duration;
@@ -92,9 +93,23 @@ public class GeminiVisionService {
                         usedModel = candidate;
                         break;
                     }
+                } catch (HttpStatusCodeException ex) {
+                    lastException = ex;
+                    int statusCode = ex.getStatusCode().value();
+                    log.warn("Gemini vision request failed for model [{}] with HTTP {}: {}", candidate, statusCode, ex.getMessage());
+                    if (statusCode == 429) {
+                        // Do not burn additional Gemini quota retrying fallback models when rate-limited
+                        usedModel = candidate;
+                        break;
+                    }
                 } catch (Exception ex) {
                     lastException = ex;
                     log.warn("Gemini vision request failed for model [{}]: {}", candidate, ex.getMessage());
+                    String msg = ex.getMessage() != null ? ex.getMessage() : "";
+                    if (msg.contains("429") || msg.contains("RESOURCE_EXHAUSTED")) {
+                        usedModel = candidate;
+                        break;
+                    }
                 }
             }
 

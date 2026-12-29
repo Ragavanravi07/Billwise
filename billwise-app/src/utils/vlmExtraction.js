@@ -6,6 +6,54 @@
 import { invoiceApi } from '../api';
 
 /**
+ * Downscales and compresses image files to JPEG (<= 1280px) before sending to Gemini Vision,
+ * saving bandwidth and request payload tokens while preserving numeric legibility.
+ * Non-image files (e.g. PDF) fall back directly to raw base64.
+ */
+export async function compressImageForVlm(fileOrBlob, maxDim = 1280, quality = 0.82) {
+  if (!fileOrBlob) return '';
+  if (fileOrBlob.type && !fileOrBlob.type.startsWith('image/')) {
+    return fileToBase64(fileOrBlob);
+  }
+
+  return new Promise((resolve) => {
+    const img = new Image();
+    const objectUrl = URL.createObjectURL(fileOrBlob);
+    img.onload = () => {
+      URL.revokeObjectURL(objectUrl);
+      try {
+        let width = img.naturalWidth || img.width;
+        let height = img.naturalHeight || img.height;
+        if (Math.max(width, height) > maxDim) {
+          const ratio = maxDim / Math.max(width, height);
+          width = Math.max(1, Math.round(width * ratio));
+          height = Math.max(1, Math.round(height * ratio));
+        }
+
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, width, height);
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(img, 0, 0, width, height);
+
+        resolve(canvas.toDataURL('image/jpeg', quality));
+      } catch {
+        fileToBase64(fileOrBlob).then(resolve).catch(() => resolve(''));
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      fileToBase64(fileOrBlob).then(resolve).catch(() => resolve(''));
+    };
+    img.src = objectUrl;
+  });
+}
+
+/**
  * Converts a File or Blob object into a base64 string.
  * @param {File|Blob} fileOrBlob 
  * @returns {Promise<string>} base64 data URL
@@ -56,9 +104,15 @@ export async function urlToBase64(url) {
 export async function callVlmExtraction({ file, previewUrl, imageBase64, mimeType, fileName, timeoutMs = 135000 }) {
   try {
     let base64Data = imageBase64;
+    let resolvedMimeType = mimeType;
 
     if (!base64Data && file) {
-      base64Data = await fileToBase64(file);
+      base64Data = await compressImageForVlm(file);
+      if (base64Data?.startsWith('data:image/jpeg')) {
+        resolvedMimeType = 'image/jpeg';
+      } else if (!resolvedMimeType && file.type) {
+        resolvedMimeType = file.type;
+      }
     } else if (!base64Data && previewUrl) {
       base64Data = await urlToBase64(previewUrl);
     }
@@ -78,7 +132,7 @@ export async function callVlmExtraction({ file, previewUrl, imageBase64, mimeTyp
 
     const extractionPromise = invoiceApi.extractVlm({
       imageBase64: base64Data,
-      mimeType: mimeType || (file ? file.type : 'image/jpeg'),
+      mimeType: resolvedMimeType || (file ? file.type : 'image/jpeg'),
       fileName: fileName || (file ? file.name : 'invoice.jpg')
     });
 

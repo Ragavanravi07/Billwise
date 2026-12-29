@@ -113,6 +113,8 @@ services:
       JWT_SECRET: ${JWT_SECRET:-billwise-super-secret-jwt-signing-key-for-gst-saas-2026-production-grade}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       GEMINI_API_MODEL: ${GEMINI_API_MODEL:-gemini-3.5-flash-lite}
+      SPRING_MAIL_USERNAME: ${SPRING_MAIL_USERNAME:-}
+      SPRING_MAIL_PASSWORD: ${SPRING_MAIL_PASSWORD:-}
 
   api-gateway:
     build:

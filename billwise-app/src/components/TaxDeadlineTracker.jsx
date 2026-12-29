@@ -13,7 +13,8 @@ import {
   Building2,
   MapPin,
   Check,
-  AlertCircle
+  AlertCircle,
+  Mail
 } from 'lucide-react';
 import { deadlineApi } from '../api';
 
@@ -26,7 +27,10 @@ export default function TaxDeadlineTracker() {
   
   // Reminder & Test Email State
   const [isSendingTestEmail, setIsSendingTestEmail] = useState(false);
+  const [isSavingEmail, setIsSavingEmail] = useState(false);
+  const [customReminderEmail, setCustomReminderEmail] = useState('');
   const [testEmailMsg, setTestEmailMsg] = useState(null);
+  const [testEmailWarning, setTestEmailWarning] = useState(null);
   const [testEmailError, setTestEmailError] = useState(null);
 
   // Late fee estimator calculation
@@ -49,6 +53,9 @@ export default function TaxDeadlineTracker() {
           setDeadlines(data.deadlines);
           setMerchantInfo(data.merchantInfo);
           setTurnoverStats(data.turnoverStats);
+          setCustomReminderEmail(
+            data.merchantInfo?.customReminderEmail || data.merchantInfo?.contactEmail || ''
+          );
         } else if (Array.isArray(data)) {
           setDeadlines(data);
         }
@@ -95,17 +102,51 @@ export default function TaxDeadlineTracker() {
     }
   };
 
+  const handleSaveReminderEmail = async (e) => {
+    e.preventDefault();
+    setIsSavingEmail(true);
+    setTestEmailMsg(null);
+    setTestEmailWarning(null);
+    setTestEmailError(null);
+    try {
+      const cleaned = customReminderEmail.trim();
+      const updated = await deadlineApi.updatePreferences({ customReminderEmail: cleaned });
+      setMerchantInfo((prev) => prev ? {
+        ...prev,
+        customReminderEmail: updated.customReminderEmail ?? cleaned,
+        contactEmail: (updated.customReminderEmail || prev.accountEmail || cleaned),
+      } : prev);
+      setTestEmailMsg(cleaned
+        ? `GST reminder notification email saved (${cleaned}).`
+        : 'Custom reminder email cleared. Using your registered account email.');
+      setTimeout(() => setTestEmailMsg(null), 5000);
+    } catch (err) {
+      setTestEmailError(err.message || 'Failed to save reminder email');
+      setTimeout(() => setTestEmailError(null), 5000);
+    } finally {
+      setIsSavingEmail(false);
+    }
+  };
+
   const handleSendTestReminder = async () => {
     setIsSendingTestEmail(true);
     setTestEmailMsg(null);
+    setTestEmailWarning(null);
     setTestEmailError(null);
     try {
-      const res = await deadlineApi.triggerTestReminder();
-      setTestEmailMsg(res.message || "Statutory 3-day deadline email reminder dispatched!");
-      setTimeout(() => setTestEmailMsg(null), 5000);
+      const targetEmail = customReminderEmail?.trim() || undefined;
+      const res = await deadlineApi.sendReminder(targetEmail);
+      if (res?.sentViaEmail) {
+        setTestEmailMsg(res.message || 'GST filing reminder email sent!');
+        setTimeout(() => setTestEmailMsg(null), 7000);
+      } else {
+        setTestEmailWarning(
+          res?.message || 'Reminder prepared, but SMTP credentials are not configured on invoice-service.'
+        );
+      }
     } catch (err) {
-      setTestEmailError(err.message || "Failed to dispatch test reminder email");
-      setTimeout(() => setTestEmailError(null), 5000);
+      setTestEmailError(err.message || 'Failed to send GST reminder email');
+      setTimeout(() => setTestEmailError(null), 6000);
     } finally {
       setIsSendingTestEmail(false);
     }
@@ -145,43 +186,76 @@ export default function TaxDeadlineTracker() {
             Personalized Tax Deadlines & 3-Day Alert System
           </h1>
           <p className="text-xs text-slate-500 leading-relaxed">
-            Statutory deadlines customized to your enterprise's GSTIN, State classification, and current Financial Year turnover. Automatic email alerts are dispatched <strong>3 days</strong> prior to each return due date.
+            Statutory deadlines customized to your enterprise's GSTIN, State classification, and current Financial Year turnover. Automatic email alerts are dispatched daily at <strong>9:00 AM IST</strong> when a GST return is due in <strong>3 days, 1 day, or today</strong>.
           </p>
         </div>
 
-        {/* Action Buttons */}
-        <div className="flex flex-wrap items-center gap-3 shrink-0">
-          <button
-            onClick={handleToggleReminders}
-            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl border text-xs font-bold transition shadow-xs ${
-              merchantInfo?.emailRemindersEnabled 
-                ? 'bg-rose-50 text-rose-700 border-rose-200' 
-                : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-            }`}
-          >
-            <Bell className="w-4 h-4 text-rose-600" />
-            {merchantInfo?.emailRemindersEnabled ? '3-Day Email Alerts Active' : 'Enable 3-Day Alerts'}
-          </button>
+        {/* Action Buttons & Recipient Email Config */}
+        <div className="flex flex-col items-stretch sm:items-end gap-3 shrink-0 w-full lg:w-auto">
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              onClick={handleToggleReminders}
+              className={`flex items-center gap-2 px-4 py-2.5 rounded-xl border text-xs font-bold transition shadow-xs ${
+                merchantInfo?.emailRemindersEnabled 
+                  ? 'bg-rose-50 text-rose-700 border-rose-200' 
+                  : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              <Bell className="w-4 h-4 text-rose-600" />
+              {merchantInfo?.emailRemindersEnabled ? 'Email Alerts Active' : 'Enable Email Alerts'}
+            </button>
 
-          <button
-            onClick={handleSendTestReminder}
-            disabled={isSendingTestEmail}
-            className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition shadow-xs disabled:opacity-60"
-          >
-            <Send className="w-3.5 h-3.5" />
-            {isSendingTestEmail ? 'Sending...' : 'Send Test 3-Day Alert'}
-          </button>
+            <button
+              onClick={handleSendTestReminder}
+              disabled={isSendingTestEmail}
+              className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition shadow-xs disabled:opacity-60"
+            >
+              <Send className="w-3.5 h-3.5" />
+              {isSendingTestEmail ? 'Sending Email...' : 'Send GST Reminder Email Now'}
+            </button>
+          </div>
+
+          <form onSubmit={handleSaveReminderEmail} className="flex items-center gap-2 w-full sm:w-auto">
+            <div className="relative flex-1 sm:w-64">
+              <Mail className="w-3.5 h-3.5 absolute left-3 top-2.5 text-slate-400" />
+              <input
+                type="email"
+                value={customReminderEmail}
+                onChange={(e) => setCustomReminderEmail(e.target.value)}
+                placeholder={merchantInfo?.accountEmail || 'Reminder email address'}
+                className="w-full pl-8 pr-3 py-1.5 rounded-xl bg-white border border-slate-200 text-slate-900 text-xs focus:border-rose-500 outline-none"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={isSavingEmail}
+              className="px-3 py-1.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-xs font-bold transition"
+            >
+              {isSavingEmail ? 'Saving...' : 'Save Email'}
+            </button>
+          </form>
         </div>
       </div>
 
-      {/* Notification Toast for Test Email */}
+      {/* Notification Toasts for GST Email */}
       {testEmailMsg && (
         <div className="p-4 rounded-2xl bg-emerald-50 text-emerald-800 text-xs border border-emerald-200 flex items-center justify-between shadow-xs animate-in fade-in duration-200">
           <div className="flex items-center gap-2.5">
             <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
             <span className="font-bold">{testEmailMsg}</span>
           </div>
-          <span className="text-[11px] text-emerald-700 font-mono">Recipient: {merchantInfo?.contactEmail || 'Admin Email'}</span>
+          <span className="text-[11px] text-emerald-700 font-mono">
+            Recipient: {customReminderEmail || merchantInfo?.contactEmail || 'Account Email'}
+          </span>
+        </div>
+      )}
+
+      {testEmailWarning && (
+        <div className="p-4 rounded-2xl bg-amber-50 text-amber-900 text-xs border border-amber-300 flex items-center justify-between gap-3 shadow-xs animate-in fade-in duration-200">
+          <div className="flex items-center gap-2.5">
+            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+            <span className="font-semibold">{testEmailWarning}</span>
+          </div>
         </div>
       )}
 

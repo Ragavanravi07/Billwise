@@ -211,6 +211,8 @@ export default function OcrUploadScanner({
   // Multi-page Automatic Ordering Review State
   const [orderingReview, setOrderingReview] = useState(null);
   const vlmPendingPromiseRef = useRef(null);
+  const [isEscalatingVlm, setIsEscalatingVlm] = useState(false);
+  const [vlmManualError, setVlmManualError] = useState(null);
 
   // Live Camera Scanner State
   const [isCameraOpen, setIsCameraOpen] = useState(false);
@@ -222,19 +224,19 @@ export default function OcrUploadScanner({
   const mediaStreamRef = useRef(null);
 
   const purchaseScanStepsList = [
-    "Initializing Hybrid AI Engine (Tesseract OCR + Gemini Vision AI)...",
-    "Pre-processing image & running parallel optical text + Gemini Vision...",
+    "Initializing Calibrated Tesseract OCR Engine (0 Gemini tokens)...",
+    "Pre-processing image (quiet zone, percentile normalization, sharpening)...",
     "Analyzing document structure & calculating page sequence scores...",
-    "Reconciling OCR text & Gemini Vision fields with Indian GST arithmetic cross-checks...",
+    "Extracting & validating invoice fields via OCR + GST arithmetic checks (Gemini only if needed)...",
     "Classifying expense category via BillWise ML Model...",
     "Validating Section 17(5) Input Tax Credit (ITC) eligibility..."
   ];
 
   const salesScanStepsList = [
-    "Initializing Hybrid AI Engine (Tesseract OCR + Gemini Vision AI)...",
-    "Pre-processing image & running parallel optical text + Gemini Vision...",
+    "Initializing Calibrated Tesseract OCR Engine (0 Gemini tokens)...",
+    "Pre-processing image (quiet zone, percentile normalization, sharpening)...",
     "Extracting buyer details, customer GSTIN & POS invoice sequence...",
-    "Computing output CGST/SGST/IGST tax liability & HSN codes...",
+    "Computing output CGST/SGST/IGST tax liability (Gemini only if OCR needs recovery)...",
     "Determining GSTR-1 supply classification (B2B, B2C Large, B2C Small, Export)...",
     "Verifying outward supply ledger integrity & statutory totals..."
   ];
@@ -411,52 +413,108 @@ export default function OcrUploadScanner({
     if (orderingReview) setOrderingReview(null);
   };
 
-  // Preprocesses image with high-contrast scaling and grayscale for optimal OCR accuracy
+  // Calibrated preprocessing for Tesseract: optimal DPI scaling, white quiet zone,
+  // percentile P2..P98 contrast normalization, and gentle 3x3 sharpening for small digits.
   const preprocessImageForOcr = async (fileOrBlob) => {
+    if (!fileOrBlob || fileOrBlob.type === 'application/pdf') {
+      return fileOrBlob;
+    }
+
     return new Promise((resolve) => {
       try {
         const img = new Image();
         const url = URL.createObjectURL(fileOrBlob);
         img.onload = () => {
           URL.revokeObjectURL(url);
-          const canvas = document.createElement('canvas');
-          const ctx = canvas.getContext('2d');
-
-          let width = img.width;
-          let height = img.height;
-          const maxDim = 2400;
-          const minDim = 1500;
+          const srcW = img.naturalWidth || img.width;
+          const srcH = img.naturalHeight || img.height;
+          let width = srcW;
+          let height = srcH;
+          const maxDim = 2600;
+          const minDim = 1600;
 
           if (Math.max(width, height) > maxDim) {
             const ratio = maxDim / Math.max(width, height);
             width = Math.round(width * ratio);
             height = Math.round(height * ratio);
-          } else if (Math.min(width, height) < minDim && Math.max(width, height) < 2000) {
-            const ratio = minDim / Math.min(width, height);
-            width = Math.round(width * Math.min(2.0, ratio));
-            height = Math.round(height * Math.min(2.0, ratio));
+          } else if (Math.min(width, height) < minDim) {
+            const ratio = Math.min(2.5, minDim / Math.min(width, height));
+            width = Math.round(width * ratio);
+            height = Math.round(height * ratio);
           }
 
-          canvas.width = width;
-          canvas.height = height;
+          const pad = 24; // White quiet zone border improves Tesseract edge segmentation
+          const canvas = document.createElement('canvas');
+          canvas.width = width + pad * 2;
+          canvas.height = height + pad * 2;
+          const ctx = canvas.getContext('2d');
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = 'high';
+          ctx.drawImage(img, pad, pad, width, height);
 
-          // Draw original image
-          ctx.drawImage(img, 0, 0, width, height);
-
-          // Apply luminosity grayscale & contrast stretching
           try {
-            const imgData = ctx.getImageData(0, 0, width, height);
+            const imgData = ctx.getImageData(pad, pad, width, height);
             const d = imgData.data;
-            const contrastFactor = 1.35; // boost contrast for faint numbers
+            const totalPixels = width * height;
+            const gray = new Uint8Array(totalPixels);
+            const hist = new Uint32Array(256);
 
-            for (let i = 0; i < d.length; i += 4) {
-              const gray = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
-              const adjusted = Math.min(255, Math.max(0, ((gray - 128) * contrastFactor) + 128));
-              d[i] = adjusted;
-              d[i + 1] = adjusted;
-              d[i + 2] = adjusted;
+            for (let p = 0, i = 0; p < totalPixels; p++, i += 4) {
+              const g = Math.min(255, Math.max(0, Math.round(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2])));
+              gray[p] = g;
+              hist[g]++;
             }
-            ctx.putImageData(imgData, 0, 0);
+
+            // Adaptive P2..P98 percentile contrast stretch
+            const lowTarget = Math.floor(totalPixels * 0.02);
+            const highTarget = Math.floor(totalPixels * 0.98);
+            let cum = 0;
+            let p2 = 0;
+            let p98 = 255;
+            for (let v = 0; v < 256; v++) {
+              cum += hist[v];
+              if (cum >= lowTarget) { p2 = v; break; }
+            }
+            cum = 0;
+            for (let v = 0; v < 256; v++) {
+              cum += hist[v];
+              if (cum >= highTarget) { p98 = v; break; }
+            }
+
+            const range = Math.max(1, p98 - p2);
+            const stretched = new Float32Array(totalPixels);
+            for (let p = 0; p < totalPixels; p++) {
+              stretched[p] = range > 20
+                ? Math.min(255, Math.max(0, ((gray[p] - p2) * 255) / range))
+                : gray[p];
+            }
+
+            // Mild 3x3 unsharp mask to crisp decimal points and alphanumeric GSTIN glyphs
+            const w = width;
+            const h = height;
+            for (let y = 0; y < h; y++) {
+              const rowOffset = y * w;
+              for (let x = 0; x < w; x++) {
+                const idx = rowOffset + x;
+                let finalVal = stretched[idx];
+                if (x > 0 && x < w - 1 && y > 0 && y < h - 1) {
+                  const neighborAvg = (
+                    stretched[idx - 1] +
+                    stretched[idx + 1] +
+                    stretched[idx - w] +
+                    stretched[idx + w]
+                  ) * 0.25;
+                  finalVal = Math.min(255, Math.max(0, Math.round(stretched[idx] + 0.45 * (stretched[idx] - neighborAvg))));
+                }
+                const px = idx * 4;
+                d[px] = finalVal;
+                d[px + 1] = finalVal;
+                d[px + 2] = finalVal;
+              }
+            }
+            ctx.putImageData(imgData, pad, pad);
           } catch {
             // fallback if canvas security prevents getImageData
           }
@@ -466,6 +524,7 @@ export default function OcrUploadScanner({
           }, 'image/png');
         };
         img.onerror = () => {
+          URL.revokeObjectURL(url);
           resolve(fileOrBlob);
         };
         img.src = url;
@@ -475,71 +534,136 @@ export default function OcrUploadScanner({
     });
   };
 
-  // Perform multi-page OCR and sequence determination in parallel with Gemini Vision extraction
+  // Decide whether Tesseract OCR succeeded cleanly or failed & needs Gemini Vision fallback
+  const evaluateTesseractEscalation = (orderedPages, mergedText, regexResult, avgOcrConfidence, mode) => {
+    const reasons = [];
+    const hasPdf = orderedPages.some((p) => p.isPdf || p.file?.type === 'application/pdf');
+    if (hasPdf) reasons.push('PDF document');
+
+    const cleanLen = (mergedText || '').trim().length;
+    if (!hasPdf && cleanLen < 25) reasons.push('insufficient OCR text');
+
+    const primaryParty = mode === 'sales'
+      ? (regexResult?.customerName || regexResult?.vendorName)
+      : regexResult?.vendorName;
+    if (!primaryParty || !String(primaryParty).trim()) reasons.push('party name missing');
+
+    if (!regexResult?.invoiceNumber || !String(regexResult.invoiceNumber).trim()) {
+      reasons.push('invoice number missing');
+    }
+
+    if (!(Number(regexResult?.totalAmount) > 0)) {
+      reasons.push('total amount missing');
+    }
+
+    if (regexResult?.isArithmeticValid === false && regexResult?.documentType !== 'bill_of_supply') {
+      reasons.push('GST arithmetic mismatch');
+    }
+
+    if (!hasPdf && avgOcrConfidence > 0 && avgOcrConfidence < 68) {
+      reasons.push(`low OCR confidence (${avgOcrConfidence}%)`);
+    }
+
+    return {
+      shouldEscalate: reasons.length > 0,
+      reason: reasons.join(', ')
+    };
+  };
+
+  // Run calibrated Tesseract OCR locally first; Gemini Vision is NOT called proactively
   const runOcrOnFiles = async (filesList = uploadedFiles) => {
     if (!filesList || filesList.length === 0) return;
 
     setIsScanning(true);
     setScanStep(0);
-    setScanStatusText("Initializing Hybrid AI Pipeline (Tesseract OCR + Gemini Vision AI)...");
+    setSaveError(null);
+    setVlmManualError(null);
+    setScanStatusText("Initializing Calibrated Tesseract OCR Engine (saving Gemini quota)...");
+    vlmPendingPromiseRef.current = null;
 
-    // Launch local VLM extraction concurrently with Tesseract OCR (Zero waiting latency)
-    let vlmPromise = null;
-    if (filesList.length > 0 && (filesList[0].file || filesList[0].previewUrl)) {
-      vlmPromise = callVlmExtraction({
-        file: filesList[0].file,
-        previewUrl: filesList[0].previewUrl,
-        fileName: filesList[0].name
-      });
-    }
-    vlmPendingPromiseRef.current = vlmPromise;
-
+    let worker = null;
     try {
       setScanStep(1);
-
-      // Perform OCR across each uploaded image concurrently
       const recognizedPages = [];
-      const worker = await createWorker('eng');
+      const hasAnyImage = filesList.some((item) => item.file && item.file.type !== 'application/pdf');
+
+      if (hasAnyImage) {
+        worker = await createWorker('eng');
+        await worker.setParameters({
+          preserve_interword_spaces: '1',
+          user_defined_dpi: '300',
+          tessedit_pageseg_mode: '3'
+        });
+      }
 
       for (let i = 0; i < filesList.length; i++) {
         const item = filesList[i];
-        setScanStatusText(`Parallel Processing: OCR text extraction on Page ${i + 1} of ${filesList.length} (${item.name})...`);
-        
+        const isPdf = Boolean(item.file && item.file.type === 'application/pdf');
+        setScanStatusText(
+          isPdf
+            ? `Detected PDF Page ${i + 1} of ${filesList.length} (${item.name}) — preparing Vision fallback...`
+            : `Calibrated Tesseract OCR on Page ${i + 1} of ${filesList.length} (${item.name})...`
+        );
+
         let text = '';
-        if (item.file) {
+        let pageConfidence = 0;
+
+        if (item.file && !isPdf && worker) {
           const preprocessedBlob = await preprocessImageForOcr(item.file);
-          const ret = await worker.recognize(preprocessedBlob);
-          text = ret.data.text || '';
+          const pass1 = await worker.recognize(preprocessedBlob);
+          text = pass1?.data?.text || '';
+          pageConfidence = Math.round(pass1?.data?.confidence || 0);
+
+          // Dual-pass PSM 6 fallback for single-block/cropped receipts when PSM 3 confidence is weak
+          if (pageConfidence < 62 || text.trim().length < 40) {
+            setScanStatusText(`Refining Page ${i + 1} with uniform-block OCR pass...`);
+            await worker.setParameters({ tessedit_pageseg_mode: '6' });
+            const pass2 = await worker.recognize(preprocessedBlob);
+            const text2 = pass2?.data?.text || '';
+            const conf2 = Math.round(pass2?.data?.confidence || 0);
+
+            const score1 = pageConfidence + Math.min(text.trim().length, 200) * 0.08;
+            const score2 = conf2 + Math.min(text2.trim().length, 200) * 0.08;
+            if (score2 > score1 && text2.trim().length > 0) {
+              text = text2;
+              pageConfidence = conf2;
+            }
+            await worker.setParameters({ tessedit_pageseg_mode: '3' });
+          }
         } else if (item.ocrText) {
           text = item.ocrText;
+          pageConfidence = item.ocrConfidence || 80;
         }
 
         recognizedPages.push({
           ...item,
-          ocrText: text
+          isPdf,
+          ocrText: text,
+          ocrConfidence: pageConfidence
         });
       }
 
-      await worker.terminate();
+      if (worker) {
+        await worker.terminate();
+        worker = null;
+      }
 
       setScanStep(2);
       setScanStatusText("Analyzing document structure & calculating page sequence scores...");
 
-      // Compute automatic sequence ordering
       const sequenceResult = determinePageSequence(recognizedPages);
 
-      // If exactly 1 page, proceed immediately to hybrid reconciliation
       if (recognizedPages.length === 1) {
-        processExtractionFromPages(sequenceResult.orderedPages, vlmPromise);
+        processExtractionFromPages(sequenceResult.orderedPages, null, false);
       } else {
-        // Multi-page detected: Pause scanning and present the interactive Page Ordering Review Strip
         setIsScanning(false);
         setOrderingReview(sequenceResult);
       }
-
     } catch (err) {
+      if (worker) {
+        try { await worker.terminate(); } catch { /* ignore cleanup error */ }
+      }
       console.warn("Tesseract OCR error:", err);
-      // Fail visibly and gracefully — never show hardcoded fake invoices
       setIsScanning(false);
       setSaveError("OCR text extraction encountered an error. Please try uploading clearer images or enter details manually.");
     }
@@ -571,59 +695,69 @@ export default function OcrUploadScanner({
     }
   };
 
-  // Finalize extraction from ordered pages using Hybrid AI Reconciler
-  const processExtractionFromPages = async (orderedPages, preloadedVlmPromise = null) => {
+  // Finalize extraction: use local Tesseract + regex first, call Gemini Vision ONLY if Tesseract fails
+  const processExtractionFromPages = async (orderedPages, preloadedVlmPromise = null, forceGemini = false) => {
     setIsScanning(true);
     setScanStep(3);
-    setScanStatusText("Running Hybrid AI Reconciliation: Tesseract OCR + Gemini Vision AI with GST Cross-Checks...");
+    setScanStatusText("Validating local Tesseract OCR extraction & Indian GST arithmetic...");
 
-    // Periodic reassuring status updates for vision inference
-    let progressTimer = 0;
-    const vlmStatusInterval = setInterval(() => {
-      progressTimer += 4;
-      if (progressTimer === 4) {
-        setScanStatusText("Running Gemini Vision AI inference on invoice document...");
-      } else if (progressTimer === 12) {
-        setScanStatusText("Analyzing invoice layout, tabular items & GSTIN with Gemini Vision...");
-      } else if (progressTimer === 24) {
-        setScanStatusText("Parsing structured GST JSON schema from Gemini Vision...");
-      } else if (progressTimer >= 36) {
-        setScanStatusText("Reconciling high-accuracy OCR results with Gemini Vision output...");
-      }
-    }, 4000);
-
-    // Stitched full text in correct sequential order
     const mergedText = mergeOrderedOcrTexts(orderedPages);
     setOcrRawText(mergedText);
 
-    // Path A: High-Accuracy Regex Extraction (Table-row & context aware)
     const firstPageName = orderedPages[0]?.name || "";
     const regexResult = extractInvoiceFields(mergedText, firstPageName);
 
-    // Path B: Local Vision Model (VLM) Extraction (Parallel Promise.allSettled)
+    const imageConfidences = orderedPages
+      .filter((p) => !p.isPdf && typeof p.ocrConfidence === 'number')
+      .map((p) => p.ocrConfidence);
+    const avgOcrConfidence = imageConfidences.length > 0
+      ? Math.round(imageConfidences.reduce((sum, c) => sum + c, 0) / imageConfidences.length)
+      : (mergedText.trim().length >= 30 ? 75 : 0);
+
+    const escalation = forceGemini
+      ? { shouldEscalate: true, reason: 'manual user request' }
+      : evaluateTesseractEscalation(orderedPages, mergedText, regexResult, avgOcrConfidence, scanMode);
+
     let vlmData = null;
     let vlmModelUsed = null;
+    let geminiErrorMsg = null;
 
-    try {
-      const activeVlmPromise = preloadedVlmPromise || vlmPendingPromiseRef.current || callVlmExtraction({
-        file: orderedPages[0]?.file,
-        previewUrl: orderedPages[0]?.previewUrl,
-        fileName: firstPageName
-      });
+    if (escalation.shouldEscalate && (preloadedVlmPromise || orderedPages[0]?.file || orderedPages[0]?.previewUrl)) {
+      let progressTimer = 0;
+      setScanStatusText(`Tesseract needs assistance (${escalation.reason}) — escalating to Gemini Vision AI...`);
+      const vlmStatusInterval = setInterval(() => {
+        progressTimer += 4;
+        if (progressTimer === 4) {
+          setScanStatusText("Running Gemini Vision AI fallback recovery...");
+        } else if (progressTimer >= 12) {
+          setScanStatusText("Reconciling Gemini Vision output with local OCR & GST math...");
+        }
+      }, 4000);
 
-      const settledResult = await activeVlmPromise;
-      if (settledResult && settledResult.success && settledResult.data) {
-        vlmData = settledResult.data;
-        vlmModelUsed = settledResult.modelUsed;
+      try {
+        const settledResult = await (preloadedVlmPromise || callVlmExtraction({
+          file: orderedPages[0]?.file,
+          previewUrl: orderedPages[0]?.previewUrl,
+          fileName: firstPageName
+        }));
+        if (settledResult && settledResult.success && settledResult.data) {
+          vlmData = settledResult.data;
+          vlmModelUsed = settledResult.modelUsed;
+        } else if (settledResult?.error) {
+          geminiErrorMsg = settledResult.error;
+        }
+      } catch (err) {
+        geminiErrorMsg = err.message || 'Vision recovery unavailable';
+        console.warn("VLM fallback failed, keeping local OCR extraction:", err);
+      } finally {
+        clearInterval(vlmStatusInterval);
       }
-    } catch (err) {
-      console.warn("VLM call completed with fallback to regex:", err);
-    } finally {
-      clearInterval(vlmStatusInterval);
     }
 
-    // Step C: Reconcile both outputs with arithmetic tie-breaker
     const reconciledFields = reconcileExtractionResults(regexResult, vlmData);
+    const computedOcrConfidence = !vlmData && avgOcrConfidence > 0
+      ? Math.round((avgOcrConfidence * 0.65) + ((reconciledFields.ocrConfidence || 75) * 0.35))
+      : reconciledFields.ocrConfidence;
 
     setScanStep(4);
     setScanStatusText("Classifying expense category via BillWise ML Model...");
@@ -702,7 +836,11 @@ export default function OcrUploadScanner({
       rcmApplicable: isRcm,
       status: "Approved",
       paymentStatus: "Unpaid",
-      ocrConfidence: reconciledFields.ocrConfidence,
+      ocrConfidence: computedOcrConfidence,
+      avgTesseractConfidence: avgOcrConfidence,
+      geminiTriggered: Boolean(escalation.shouldEscalate),
+      geminiEscalationReason: escalation.shouldEscalate ? escalation.reason : null,
+      geminiError: geminiErrorMsg,
       extractionMode: reconciledFields.extractionMode,
       extractionSources: reconciledFields.extractionSources,
       candidates: reconciledFields.candidates,
@@ -725,12 +863,26 @@ export default function OcrUploadScanner({
       setExtractedData(realExtractedData);
       setTotalPages(orderedPages.length);
       setCurrentPage(1);
-    }, 600);
+    }, 450);
   };
 
   const handleConfirmPageOrdering = () => {
     if (orderingReview && orderingReview.orderedPages) {
-      processExtractionFromPages(orderingReview.orderedPages, vlmPendingPromiseRef.current);
+      processExtractionFromPages(orderingReview.orderedPages, null, false);
+    }
+  };
+
+  const handleEnhanceWithGemini = async () => {
+    if (!extractedData?.files?.length) return;
+    setIsEscalatingVlm(true);
+    setVlmManualError(null);
+    try {
+      await processExtractionFromPages(extractedData.files, null, true);
+    } catch (err) {
+      setVlmManualError(err.message || 'Gemini Vision enhancement failed.');
+      setIsScanning(false);
+    } finally {
+      setIsEscalatingVlm(false);
     }
   };
 
@@ -1500,21 +1652,42 @@ export default function OcrUploadScanner({
               <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
               <span>
                 {extractedData.extractionMode === 'hybrid'
-                  ? `Hybrid AI Extraction (${extractedData.ocrConfidence}% Confidence) • Tesseract.js OCR + ${extractedData.vlmModelUsed || 'Gemini Vision AI'}`
+                  ? `Hybrid AI Extraction (${extractedData.ocrConfidence}% Confidence) • Tesseract OCR + ${extractedData.vlmModelUsed || 'Gemini Vision'} (triggered by: ${extractedData.geminiEscalationReason || 'fallback'})`
                   : extractedData.extractionMode === 'vlm_only'
                     ? `Gemini Vision AI Extraction (${extractedData.ocrConfidence}% Confidence)`
-                    : `Tesseract OCR Extraction (${extractedData.ocrConfidence}% Confidence) — Extracted ${extractedData.pageCount || 1} Page(s)`
+                    : `Tesseract OCR Extraction (${extractedData.ocrConfidence}% Confidence • 0 Gemini tokens used) — ${extractedData.pageCount || 1} Page(s)`
                 }
               </span>
             </span>
 
-            <button 
-              onClick={() => { setExtractedData(null); setUploadedFiles([]); setOrderingReview(null); }}
-              className="text-slate-600 hover:text-slate-900 text-xs underline cursor-pointer"
-            >
-              Scan Another File
-            </button>
+            <div className="flex items-center gap-3">
+              {extractedData.extractionMode !== 'hybrid' && extractedData.extractionMode !== 'vlm_only' && (extractedData.files?.[0]?.file || extractedData.rawFileUrl) && (
+                <button
+                  type="button"
+                  onClick={handleEnhanceWithGemini}
+                  disabled={isEscalatingVlm}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-[11px] font-bold transition cursor-pointer"
+                >
+                  <Sparkles className="w-3 h-3 text-amber-300" />
+                  {isEscalatingVlm ? 'Running Gemini…' : 'Enhance with Gemini Vision'}
+                </button>
+              )}
+
+              <button 
+                onClick={() => { setExtractedData(null); setUploadedFiles([]); setOrderingReview(null); setVlmManualError(null); }}
+                className="text-slate-600 hover:text-slate-900 text-xs underline cursor-pointer"
+              >
+                Scan Another File
+              </button>
+            </div>
           </div>
+
+          {(extractedData.geminiError || vlmManualError) && (
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+              <span>Gemini fallback note: {vlmManualError || extractedData.geminiError}. Showing calibrated Tesseract OCR results.</span>
+            </div>
+          )}
 
           {/* Low Extraction Confidence / Unclear Document Alert Banner */}
           {((extractedData.extractionConfidence !== undefined && extractedData.extractionConfidence < 0.5) || extractedData.documentType === 'unclear') && (

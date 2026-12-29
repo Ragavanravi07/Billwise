@@ -445,10 +445,17 @@ export const invoiceApi = {
 export const deadlineApi = {
   getAll: () => fetch(`${API_BASE}/deadlines`, { headers: { ...authHeaders() } }).then(r => handleResponse(r, false)),
   getPersonalized: () => fetch(`${API_BASE}/deadlines/personalized`, { headers: { ...authHeaders() } }).then(r => handleResponse(r, false)),
-  triggerTestReminder: () =>
+  triggerTestReminder: (email) =>
     fetch(`${API_BASE}/deadlines/trigger-reminder-test`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...authHeaders() },
+      body: JSON.stringify(email ? { email } : {}),
+    }).then(r => handleResponse(r, false)),
+  sendReminder: (email) =>
+    fetch(`${API_BASE}/deadlines/send-reminder`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...authHeaders() },
+      body: JSON.stringify(email ? { email } : {}),
     }).then(r => handleResponse(r, false)),
   updatePreferences: (payload) =>
     fetch(`${API_BASE}/deadlines/preferences`, {
