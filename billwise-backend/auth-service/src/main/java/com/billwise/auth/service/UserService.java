@@ -93,14 +93,17 @@ public class UserService {
         );
         emailOtpVerificationRepository.save(record);
 
-        // Dispatch email via Gmail SMTP
-        boolean delivered = emailService.sendEmailChangeOtpEmail(cleanEmail, username, otp, 10);
+        EmailService.EmailDeliveryResult delivery = emailService.dispatchEmailChangeOtpEmail(cleanEmail, username, otp, 10);
+        if (!delivery.sent() && !devMode) {
+            emailOtpVerificationRepository.delete(record);
+            throw new com.billwise.common.exception.BadRequestException(delivery.message());
+        }
 
         Map<String, Object> resp = new HashMap<>();
         resp.put("success", true);
-        resp.put("message", delivered 
-                ? "Verification code sent to " + cleanEmail 
-                : "Verification code generated.");
+        resp.put("message", delivery.sent()
+                ? "Verification code sent to " + cleanEmail
+                : "Development mode: verification code generated.");
         resp.put("email", cleanEmail);
         resp.put("devOtp", devMode ? otp : null);
         return resp;

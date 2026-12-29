@@ -1,11 +1,13 @@
 package com.billwise.invoice.service;
 
+import com.billwise.common.util.EmailHttpDispatcher;
 import com.billwise.invoice.dto.SalesInvoiceDtos.Gstr3bSummaryDto;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.mail.SimpleMailMessage;
 import org.springframework.mail.javamail.JavaMailSender;
+import org.springframework.mail.javamail.JavaMailSenderImpl;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
@@ -19,11 +21,53 @@ public class GstFilingEmailService {
     @Autowired(required = false)
     private JavaMailSender mailSender;
 
+    @Value("${spring.mail.host:smtp.gmail.com}")
+    private String mailHost;
+
     @Value("${spring.mail.username:}")
     private String mailSenderUsername;
 
+    @Value("${spring.mail.password:}")
+    private String mailSenderPassword;
+
+    @Value("${billwise.email.webhook-url:${EMAIL_WEBHOOK_URL:}}")
+    private String webhookUrl;
+
+    @Value("${billwise.email.webhook-secret:${EMAIL_WEBHOOK_SECRET:}}")
+    private String webhookSecret;
+
+    @Value("${billwise.email.brevo-api-key:${BREVO_API_KEY:}}")
+    private String brevoApiKey;
+
+    @Value("${billwise.email.resend-api-key:${RESEND_API_KEY:}}")
+    private String resendApiKey;
+
+    @Value("${billwise.email.from-email:${EMAIL_FROM:}}")
+    private String fromEmail;
+
+    private EmailHttpDispatcher httpDispatcher = new EmailHttpDispatcher();
+
     public boolean isSmtpConfigured() {
+        return isEmailTransportConfigured();
+    }
+
+    public boolean isEmailTransportConfigured() {
+        return EmailHttpDispatcher.isHttpsConfigured(transportConfig()) || isSmtpTransportConfigured();
+    }
+
+    private boolean isSmtpTransportConfigured() {
         return mailSender != null && mailSenderUsername != null && !mailSenderUsername.trim().isEmpty();
+    }
+
+    private EmailHttpDispatcher.EmailTransportConfig transportConfig() {
+        return EmailHttpDispatcher.EmailTransportConfig.of(
+                webhookUrl,
+                webhookSecret,
+                brevoApiKey,
+                resendApiKey,
+                fromEmail,
+                mailSenderUsername
+        );
     }
 
     public record DispatchResult(boolean sentViaEmail, String message) {}
@@ -51,26 +95,52 @@ public class GstFilingEmailService {
 
         String body = buildReminderBody(recipientName, businessName, gstin, deadlines, gstr3bSummary);
 
-        if (!isSmtpConfigured()) {
-            log.info("[GST REMINDER SIMULATOR] SMTP not configured. Would send '{}' to [{}]\n{}", subject, cleanTo, body);
+        EmailHttpDispatcher.EmailTransportConfig cfg = transportConfig();
+        EmailHttpDispatcher.DispatchOutcome httpsOutcome = httpDispatcher.trySendHttps(cfg, cleanTo, subject, body);
+        if (httpsOutcome.sent()) {
+            log.info("GST filing reminder email dispatched to [{}] for GSTIN [{}] via HTTPS ({})",
+                    cleanTo, gstin, httpsOutcome.provider());
+            return new DispatchResult(true, "GST filing reminder email sent to " + cleanTo + " via " + httpsOutcome.provider() + "!");
+        }
+
+        boolean smtpReady = isSmtpTransportConfigured();
+        if (!smtpReady) {
+            if (httpsOutcome.attemptedHttps()) {
+                return new DispatchResult(false, "Failed to deliver GST reminder via HTTPS: " + httpsOutcome.message());
+            }
+            log.info("[GST REMINDER SIMULATOR] Email transport not configured. Would send '{}' to [{}]\n{}", subject, cleanTo, body);
             return new DispatchResult(
                     false,
-                    "Reminder generated for " + cleanTo + ", but SMTP mail credentials (SPRING_MAIL_USERNAME / SPRING_MAIL_PASSWORD) are not configured on invoice-service yet."
+                    "Reminder generated for " + cleanTo + ", but no email transport is configured on invoice-service yet (set EMAIL_WEBHOOK_URL / BREVO_API_KEY / RESEND_API_KEY for HTTPS, or SPRING_MAIL_USERNAME / SPRING_MAIL_PASSWORD for SMTP)."
             );
         }
 
         try {
+            if (mailSender instanceof JavaMailSenderImpl impl) {
+                String normalized = EmailHttpDispatcher.normalizeSmtpPassword(
+                        mailHost,
+                        impl.getPassword() != null ? impl.getPassword() : mailSenderPassword
+                );
+                if (normalized != null && !normalized.equals(impl.getPassword())) {
+                    impl.setPassword(normalized);
+                }
+            }
+
             SimpleMailMessage message = new SimpleMailMessage();
-            message.setFrom(mailSenderUsername.trim());
+            String senderAddr = (fromEmail != null && !fromEmail.trim().isEmpty())
+                    ? fromEmail.trim()
+                    : mailSenderUsername.trim();
+            message.setFrom(senderAddr);
             message.setTo(cleanTo);
             message.setSubject(subject);
             message.setText(body);
             mailSender.send(message);
-            log.info("GST filing reminder email dispatched to [{}] for GSTIN [{}]", cleanTo, gstin);
+            log.info("GST filing reminder email dispatched to [{}] for GSTIN [{}] via SMTP", cleanTo, gstin);
             return new DispatchResult(true, "GST filing reminder email sent to " + cleanTo + "!");
         } catch (Exception ex) {
-            log.warn("Failed to deliver GST reminder email to [{}]: {}", cleanTo, ex.getMessage());
-            return new DispatchResult(false, "Failed to send email via SMTP (" + ex.getMessage() + "). Check SPRING_MAIL_* credentials.");
+            String err = EmailHttpDispatcher.buildDeliveryFailureMessage(cfg, httpsOutcome, true, ex);
+            log.warn("Failed to deliver GST reminder email to [{}]: {}", cleanTo, err);
+            return new DispatchResult(false, err);
         }
     }
 

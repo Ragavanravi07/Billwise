@@ -1,7 +1,11 @@
 package com.billwise.auth.controller;
 
 import com.billwise.auth.dto.AuthDtos.AuthResponse;
+import com.billwise.auth.dto.AuthDtos.ForgotPasswordRequest;
+import com.billwise.auth.dto.AuthDtos.ForgotPasswordResponse;
 import com.billwise.auth.dto.AuthDtos.RegisterRequest;
+import com.billwise.auth.dto.AuthDtos.SendOtpRequest;
+import com.billwise.auth.dto.AuthDtos.SendOtpResponse;
 import com.billwise.auth.entity.EmailOtpVerification;
 import com.billwise.auth.entity.Merchant;
 import com.billwise.auth.entity.User;
@@ -171,5 +175,75 @@ class AuthControllerOtpAndInternalTest {
         assertNotNull(resp.getBody());
         assertEquals(1, resp.getBody().size());
         assertEquals("owner@sritraders.in", resp.getBody().get(0).get("email"));
+    }
+
+    @Test
+    void sendSignupOtpReturns503AndRollsBackOtpWhenDeliveryFailsInProd() {
+        SendOtpRequest req = new SendOtpRequest();
+        req.setEmail("owner@example.com");
+        req.setPurpose("ADMIN_SIGNUP_VERIFICATION");
+
+        when(emailOtpVerificationRepository.findTopByEmailIgnoreCaseAndPurposeOrderByCreatedAtDesc(
+                "owner@example.com", "ADMIN_SIGNUP_VERIFICATION"
+        )).thenReturn(Optional.empty());
+        when(emailService.dispatchSignupOtpEmail(eq("owner@example.com"), anyString(), eq(10)))
+                .thenReturn(new EmailService.EmailDeliveryResult(
+                        false, "SMTP", "Could not reach SMTP mail server (connect timed out)."));
+
+        ResponseEntity<SendOtpResponse> resp = controller.sendSignupOtp(req);
+
+        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, resp.getStatusCode());
+        assertNotNull(resp.getBody());
+        assertFalse(resp.getBody().isSuccess());
+        assertNull(resp.getBody().getDevOtp());
+        assertEquals(0, resp.getBody().getCooldownSeconds());
+        assertTrue(resp.getBody().getMessage().contains("SMTP"));
+        verify(emailOtpVerificationRepository).delete(any(EmailOtpVerification.class));
+    }
+
+    @Test
+    void sendSignupOtpReturns200WhenEmailDeliverySucceeds() {
+        SendOtpRequest req = new SendOtpRequest();
+        req.setEmail("owner@example.com");
+        req.setPurpose("ADMIN_SIGNUP_VERIFICATION");
+
+        when(emailOtpVerificationRepository.findTopByEmailIgnoreCaseAndPurposeOrderByCreatedAtDesc(
+                "owner@example.com", "ADMIN_SIGNUP_VERIFICATION"
+        )).thenReturn(Optional.empty());
+        when(emailService.dispatchSignupOtpEmail(eq("owner@example.com"), anyString(), eq(10)))
+                .thenReturn(new EmailService.EmailDeliveryResult(true, "WEBHOOK", "Email dispatched via HTTPS Webhook"));
+
+        ResponseEntity<SendOtpResponse> resp = controller.sendSignupOtp(req);
+
+        assertEquals(HttpStatus.OK, resp.getStatusCode());
+        assertNotNull(resp.getBody());
+        assertTrue(resp.getBody().isSuccess());
+        assertNull(resp.getBody().getDevOtp());
+        assertEquals(60, resp.getBody().getCooldownSeconds());
+        verify(emailOtpVerificationRepository, never()).delete(any());
+    }
+
+    @Test
+    void forgotPasswordReturns503AndClearsOtpWhenDeliveryFailsInProd() {
+        User user = new User();
+        user.setUsername("ragavan");
+        user.setEmail("ragavan@example.com");
+        user.setEnabled(true);
+
+        ForgotPasswordRequest req = new ForgotPasswordRequest();
+        req.setIdentifier("ragavan");
+
+        when(userRepository.findByUsernameIgnoreCase("ragavan")).thenReturn(Optional.of(user));
+        when(emailService.dispatchPasswordResetOtpEmail(eq("ragavan@example.com"), anyString(), eq(15)))
+                .thenReturn(new EmailService.EmailDeliveryResult(false, "SMTP", "SMTP timed out"));
+
+        ResponseEntity<ForgotPasswordResponse> resp = controller.forgotPassword(req);
+
+        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, resp.getStatusCode());
+        assertNotNull(resp.getBody());
+        assertFalse(resp.getBody().isSuccess());
+        assertNull(user.getResetOtp());
+        assertNull(user.getResetOtpExpiresAt());
+        verify(userRepository, atLeast(2)).save(user);
     }
 }

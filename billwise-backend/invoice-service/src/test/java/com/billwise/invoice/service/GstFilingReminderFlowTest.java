@@ -97,6 +97,32 @@ class GstFilingReminderFlowTest {
     }
 
     @Test
+    void emailServiceDispatchesViaHttpsWebhookWhenConfiguredWithoutSmtp() {
+        GstFilingEmailService service = new GstFilingEmailService();
+        com.billwise.common.util.EmailHttpDispatcher dispatcher = new com.billwise.common.util.EmailHttpDispatcher(
+                (url, headers, body) -> new com.billwise.common.util.EmailHttpDispatcher.HttpJsonResponse(
+                        200, "application/json", "{\"ok\":true}"),
+                new ObjectMapper()
+        );
+        ReflectionTestUtils.setField(service, "httpDispatcher", dispatcher);
+        ReflectionTestUtils.setField(service, "webhookUrl", "https://script.google.com/macros/s/demo/exec");
+
+        assertTrue(service.isSmtpConfigured());
+        GstFilingEmailService.DispatchResult res = service.sendFilingReminderEmail(
+                "owner@example.com",
+                "Ragavan",
+                "Apex Hardware",
+                "27AAACB2234P1Z8",
+                List.of(Map.of("formName", "GSTR-1", "title", "Outward", "dueDate", "2026-01-11", "daysRemaining", 3)),
+                null,
+                true
+        );
+
+        assertTrue(res.sentViaEmail());
+        assertTrue(res.message().contains("WEBHOOK"));
+    }
+
+    @Test
     void deadlineServicePersistsPreferencesAndTriggersReminderEmail() {
         GstFilingEmailService emailService = new GstFilingEmailService();
         ReflectionTestUtils.setField(emailService, "mailSender", mailSender);

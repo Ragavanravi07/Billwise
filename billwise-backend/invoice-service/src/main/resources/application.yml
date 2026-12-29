@@ -38,6 +38,12 @@ eureka:
       defaultZone: ${EUREKA_CLIENT_SERVICE_URL_DEFAULTZONE:http://localhost:8761/eureka/}
 
 billwise:
+  email:
+    webhook-url: ${EMAIL_WEBHOOK_URL:}
+    webhook-secret: ${EMAIL_WEBHOOK_SECRET:}
+    brevo-api-key: ${BREVO_API_KEY:}
+    resend-api-key: ${RESEND_API_KEY:}
+    from-email: ${EMAIL_FROM:}
   jwt:
     secret: ${JWT_SECRET:billwise-super-secret-jwt-signing-key-for-gst-saas-2026-production-grade}
     expiration-ms: ${JWT_EXPIRATION_MS:86400000}

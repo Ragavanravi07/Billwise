@@ -150,15 +150,25 @@ public class AuthController {
         );
         emailOtpVerificationRepository.save(record);
 
-        // Dispatch email via Gmail SMTP
-        emailService.sendSignupOtpEmail(email, otp, 10);
+        EmailService.EmailDeliveryResult delivery = emailService.dispatchSignupOtpEmail(email, otp, 10);
+        if (!delivery.sent() && !devMode) {
+            emailOtpVerificationRepository.delete(record);
+            return ResponseEntity.status(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE)
+                    .body(new com.billwise.auth.dto.AuthDtos.SendOtpResponse(
+                            false,
+                            delivery.message(),
+                            null,
+                            0
+                    ));
+        }
 
-        // Generic success message to prevent account enumeration
-        String genericMsg = "If this email is valid, a verification code has been sent.";
+        String msg = delivery.sent()
+                ? "If this email is valid, a verification code has been sent."
+                : "Development mode: use the verification code shown below.";
 
         return ResponseEntity.ok(new com.billwise.auth.dto.AuthDtos.SendOtpResponse(
                 true,
-                genericMsg,
+                msg,
                 devMode ? otp : null,
                 60
         ));
@@ -387,8 +397,20 @@ public class AuthController {
         user.setResetOtpAttempts(0);
         userRepository.save(user);
 
-        // Dispatch real email via Gmail SMTP (falls back to dev console logger)
-        boolean emailDelivered = emailService.sendPasswordResetOtpEmail(user.getEmail(), otp, 15);
+        EmailService.EmailDeliveryResult delivery = emailService.dispatchPasswordResetOtpEmail(user.getEmail(), otp, 15);
+        if (!delivery.sent() && !devMode) {
+            user.setResetOtp(null);
+            user.setResetOtpExpiresAt(null);
+            user.setResetOtpAttempts(0);
+            userRepository.save(user);
+            return ResponseEntity.status(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE)
+                    .body(new com.billwise.auth.dto.AuthDtos.ForgotPasswordResponse(
+                            false,
+                            delivery.message(),
+                            null,
+                            null
+                    ));
+        }
 
         // Mask email for display: a***n@billwise.app
         String email = user.getEmail();
@@ -400,9 +422,9 @@ public class AuthController {
             maskedEmail = email.charAt(0) + "***" + email.substring(atIdx);
         }
 
-        String msg = emailDelivered
+        String msg = delivery.sent()
                 ? "Password reset code sent to your registered email (" + maskedEmail + ")."
-                : "Password reset OTP generated. Please check your inbox.";
+                : "Development mode: use the password reset code shown below.";
 
         return ResponseEntity.ok(new com.billwise.auth.dto.AuthDtos.ForgotPasswordResponse(
                 true,
