@@ -1,12 +1,15 @@
 package com.billwise.invoice.service;
 
+import com.billwise.common.util.GstValidationUtil;
 import com.billwise.invoice.dto.SalesInvoiceDtos.Gstr3bSummaryDto;
 import com.billwise.invoice.entity.GstDeadline;
 import com.billwise.invoice.entity.GstReminderPreference;
 import com.billwise.invoice.entity.Invoice;
+import com.billwise.invoice.entity.SalesInvoice;
 import com.billwise.invoice.repository.GstDeadlineRepository;
 import com.billwise.invoice.repository.GstReminderPreferenceRepository;
 import com.billwise.invoice.repository.InvoiceRepository;
+import com.billwise.invoice.repository.SalesInvoiceRepository;
 import com.billwise.invoice.security.AuthenticatedUser;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -36,6 +39,7 @@ public class GstDeadlineService {
 
     private final GstDeadlineRepository gstDeadlineRepository;
     private final InvoiceRepository invoiceRepository;
+    private final SalesInvoiceRepository salesInvoiceRepository;
     private final GstReminderPreferenceRepository reminderPreferenceRepository;
     private final GstFilingEmailService gstFilingEmailService;
     private final GstrSummaryService gstrSummaryService;
@@ -63,6 +67,7 @@ public class GstDeadlineService {
         return getPersonalizedDeadlines(user, null);
     }
 
+    @SuppressWarnings("unchecked")
     public Map<String, Object> getPersonalizedDeadlines(AuthenticatedUser user, String authHeader) {
         String merchantId = user != null ? user.getMerchantId() : null;
         String preferenceKey = resolvePreferenceKey(user);
@@ -71,9 +76,13 @@ public class GstDeadlineService {
                 : null;
 
         Map<String, Object> authProfile = fetchCurrentUserProfile(authHeader);
+        Map<String, Object> profileMerchant = authProfile.get("merchant") instanceof Map<?, ?> m
+                ? (Map<String, Object>) m
+                : Map.of();
 
-        String gstin = "27AAACB2234P1Z8";
-        String stateCode = "27";
+        String gstin = stringVal(profileMerchant.get("gstin"));
+        String stateCode = stringVal(profileMerchant.get("stateCode"));
+        String stateName = stringVal(profileMerchant.get("state"));
         String taxpayerType = "REGULAR";
         String turnoverSlab = "UP_TO_1_5_CR";
         String filingFrequency = pref != null && pref.getFilingFrequency() != null
@@ -86,19 +95,30 @@ public class GstDeadlineService {
 
         BigDecimal recordedTurnover = BigDecimal.ZERO;
         if (merchantId != null && !merchantId.isBlank()) {
-            List<Invoice> invoices = invoiceRepository.findByMerchantId(merchantId);
-            recordedTurnover = invoices.stream()
-                    .map(Invoice::getTotalAmount)
-                    .filter(Objects::nonNull)
-                    .reduce(BigDecimal.ZERO, BigDecimal::add);
+            recordedTurnover = computeCurrentFySalesTurnover(merchantId, LocalDate.now(ZoneId.of("Asia/Kolkata")));
 
-            Optional<Invoice> firstInvWithGstin = invoices.stream()
-                    .filter(inv -> inv.getGstin() != null && inv.getGstin().length() >= 2)
-                    .findFirst();
-            if (firstInvWithGstin.isPresent()) {
-                gstin = firstInvWithGstin.get().getGstin();
-                stateCode = gstin.substring(0, 2);
+            if (gstin.isBlank()) {
+                List<Invoice> invoices = invoiceRepository.findByMerchantId(merchantId);
+                Optional<Invoice> firstInvWithGstin = invoices.stream()
+                        .filter(inv -> inv.getGstin() != null && inv.getGstin().length() >= 2)
+                        .findFirst();
+                if (firstInvWithGstin.isPresent()) {
+                    gstin = firstInvWithGstin.get().getGstin();
+                }
             }
+        }
+
+        if (gstin.isBlank()) {
+            gstin = "27AAACB2234P1Z8";
+        }
+        if (stateCode.isBlank() && gstin.length() >= 2) {
+            stateCode = gstin.substring(0, 2);
+        }
+        if (stateCode.isBlank()) {
+            stateCode = "27";
+        }
+        if (stateName.isBlank()) {
+            stateName = GstValidationUtil.getStateFromStateCode(stateCode);
         }
 
         if (recordedTurnover.compareTo(FIVE_CRORE) >= 0) {
@@ -118,21 +138,26 @@ public class GstDeadlineService {
                 taxpayerType,
                 turnoverSlab,
                 filingFrequency,
-                LocalDate.now()
+                LocalDate.now(ZoneId.of("Asia/Kolkata"))
         );
 
         String accountEmail = stringVal(authProfile.get("email"));
+        if (accountEmail.isBlank()) {
+            accountEmail = stringVal(profileMerchant.get("contactEmail"));
+        }
         String effectiveEmail = !customEmail.isBlank() ? customEmail : accountEmail;
-        String tradeName = stringVal(authProfile.get("tradeName"));
-        String legalName = !tradeName.isBlank()
-                ? tradeName
-                : (user != null ? user.getUsername() + " Enterprise" : "BillWise Enterprise");
+        String tradeName = !stringVal(profileMerchant.get("tradeName")).isBlank()
+                ? stringVal(profileMerchant.get("tradeName"))
+                : stringVal(authProfile.get("tradeName"));
+        String legalName = !stringVal(profileMerchant.get("legalName")).isBlank()
+                ? stringVal(profileMerchant.get("legalName"))
+                : (!tradeName.isBlank() ? tradeName : (user != null ? user.getUsername() + " Enterprise" : "BillWise Enterprise"));
 
         Map<String, Object> merchantInfo = new LinkedHashMap<>();
         merchantInfo.put("legalName", legalName);
         merchantInfo.put("tradeName", tradeName);
         merchantInfo.put("gstin", gstin);
-        merchantInfo.put("state", "Maharashtra");
+        merchantInfo.put("state", stateName);
         merchantInfo.put("stateCode", stateCode);
         merchantInfo.put("stateCategory", GstDeadlineRuleEngine.getStateCategoryName(stateCode));
         merchantInfo.put("taxpayerType", taxpayerType);
@@ -313,7 +338,10 @@ public class GstDeadlineService {
                 continue;
             }
 
-            List<Map<String, Object>> schedule = computeMerchantSchedule(merchantId, pref, today);
+            String businessName = stringVal(merchantRecipients.get(0).get("tradeName"));
+            String recipientGstin = stringVal(merchantRecipients.get(0).get("gstin"));
+            String recipientStateCode = stringVal(merchantRecipients.get(0).get("stateCode"));
+            List<Map<String, Object>> schedule = computeMerchantSchedule(merchantId, recipientGstin, recipientStateCode, pref, today);
             List<Map<String, Object>> urgentDeadlines = schedule.stream()
                     .filter(d -> {
                         Object daysObj = d.get("daysRemaining");
@@ -344,8 +372,7 @@ public class GstDeadlineService {
                 continue;
             }
 
-            String businessName = stringVal(merchantRecipients.get(0).get("tradeName"));
-            String gstin = resolveMerchantGstin(merchantId);
+            String gstin = !recipientGstin.isBlank() ? recipientGstin : resolveMerchantGstin(merchantId);
             Gstr3bSummaryDto summary = safeMonthlyGstr3bSummary(merchantId);
 
             Set<String> targetEmails = new LinkedHashSet<>();
@@ -391,19 +418,23 @@ public class GstDeadlineService {
         }
     }
 
-    private List<Map<String, Object>> computeMerchantSchedule(String merchantId, GstReminderPreference pref, LocalDate today) {
-        String gstin = resolveMerchantGstin(merchantId);
-        String stateCode = gstin.length() >= 2 ? gstin.substring(0, 2) : "27";
+    private List<Map<String, Object>> computeMerchantSchedule(
+            String merchantId,
+            String knownGstin,
+            String knownStateCode,
+            GstReminderPreference pref,
+            LocalDate today
+    ) {
+        String gstin = (knownGstin != null && !knownGstin.isBlank()) ? knownGstin.trim() : resolveMerchantGstin(merchantId);
+        String stateCode = (knownStateCode != null && !knownStateCode.isBlank())
+                ? knownStateCode.trim()
+                : (gstin.length() >= 2 ? gstin.substring(0, 2) : "27");
         String filingFrequency = pref != null && pref.getFilingFrequency() != null
                 ? normalizeFrequency(pref.getFilingFrequency())
                 : "MONTHLY";
         String turnoverSlab = "UP_TO_1_5_CR";
 
-        List<Invoice> invoices = invoiceRepository.findByMerchantId(merchantId);
-        BigDecimal recordedTurnover = invoices.stream()
-                .map(Invoice::getTotalAmount)
-                .filter(Objects::nonNull)
-                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal recordedTurnover = computeCurrentFySalesTurnover(merchantId, today);
 
         if (recordedTurnover.compareTo(FIVE_CRORE) >= 0) {
             turnoverSlab = "ABOVE_5_CR";
@@ -418,6 +449,24 @@ public class GstDeadlineService {
                 filingFrequency,
                 today
         );
+    }
+
+    private BigDecimal computeCurrentFySalesTurnover(String merchantId, LocalDate referenceDate) {
+        if (merchantId == null || merchantId.isBlank()) {
+            return BigDecimal.ZERO;
+        }
+        LocalDate ref = referenceDate != null ? referenceDate : LocalDate.now(ZoneId.of("Asia/Kolkata"));
+        int fyStartYear = ref.getMonthValue() >= 4 ? ref.getYear() : ref.getYear() - 1;
+        LocalDate fyStart = LocalDate.of(fyStartYear, 4, 1);
+        LocalDate fyEnd = LocalDate.of(fyStartYear + 1, 3, 31);
+
+        List<SalesInvoice> sales = salesInvoiceRepository.findByMerchantId(merchantId);
+        return sales.stream()
+                .filter(s -> !"Cancelled".equalsIgnoreCase(s.getStatus()))
+                .filter(s -> s.getInvoiceDate() == null || (!s.getInvoiceDate().isBefore(fyStart) && !s.getInvoiceDate().isAfter(fyEnd)))
+                .map(s -> s.getTaxableAmount() != null ? s.getTaxableAmount() : s.getTotalAmount())
+                .filter(Objects::nonNull)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
     }
 
     private String resolveMerchantGstin(String merchantId) {
@@ -453,8 +502,23 @@ public class GstDeadlineService {
                     .build();
             HttpHeaders headers = new HttpHeaders();
             headers.set("Authorization", authHeader);
+            String baseUrl = authServiceUrl.replaceAll("/+$", "");
+            try {
+                ResponseEntity<Map> userResp = rt.exchange(
+                        baseUrl + "/api/users/me",
+                        HttpMethod.GET,
+                        new HttpEntity<>(headers),
+                        Map.class
+                );
+                if (userResp.getBody() != null) {
+                    return userResp.getBody();
+                }
+            } catch (Exception primaryEx) {
+                log.debug("Falling back from /api/users/me to /api/auth/me: {}", primaryEx.getMessage());
+            }
+
             ResponseEntity<Map> resp = rt.exchange(
-                    authServiceUrl.replaceAll("/+$", "") + "/api/auth/me",
+                    baseUrl + "/api/auth/me",
                     HttpMethod.GET,
                     new HttpEntity<>(headers),
                     Map.class

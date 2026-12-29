@@ -1,6 +1,5 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { 
-  ScanLine, 
   TrendingUp, 
   ShieldCheck, 
   AlertTriangle, 
@@ -11,15 +10,51 @@ import {
   ArrowUpRight,
   Zap,
   Building2,
-  Receipt,
-  Plus
+  Receipt
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { deadlineApi } from '../api';
 import ExpenseCategoryChart from './ExpenseCategoryChart';
 
-export default function DashboardOverview({ invoices = [], onOpenScanModal, setActiveTab, onSelectInvoice }) {
+function getFallbackNextGstr1() {
+  const now = new Date();
+  const due = now.getDate() <= 11
+    ? new Date(now.getFullYear(), now.getMonth(), 11)
+    : new Date(now.getFullYear(), now.getMonth() + 1, 11);
+  return {
+    formName: 'GSTR-1',
+    dueDateLabel: `Due ${due.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' })}`,
+    title: 'Monthly outward supplies return'
+  };
+}
+
+export default function DashboardOverview({ invoices = [], setActiveTab, onSelectInvoice }) {
   const { merchantTradeName, fullName, username } = useAuth();
   const displayName = merchantTradeName || fullName || username || 'Merchant';
+  const [nextDeadline, setNextDeadline] = useState(() => getFallbackNextGstr1());
+
+  useEffect(() => {
+    let cancelled = false;
+    deadlineApi.getPersonalized()
+      .then((res) => {
+        if (cancelled || !Array.isArray(res?.deadlines) || res.deadlines.length === 0) return;
+        const upcoming = res.deadlines
+          .filter((d) => typeof d.daysRemaining === 'number' && d.daysRemaining >= 0)
+          .sort((a, b) => a.daysRemaining - b.daysRemaining)[0] || res.deadlines[0];
+        if (upcoming?.dueDate) {
+          const parsed = new Date(upcoming.dueDate + 'T00:00:00');
+          setNextDeadline({
+            formName: upcoming.formName || 'GSTR-1',
+            dueDateLabel: Number.isNaN(parsed.getTime())
+              ? `Due ${upcoming.dueDate}`
+              : `Due ${parsed.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' })}`,
+            title: upcoming.title || 'Upcoming statutory GST filing'
+          });
+        }
+      })
+      .catch(() => { /* keep computed fallback deadline */ });
+    return () => { cancelled = true; };
+  }, []);
 
   // Dynamic calculations based strictly on this tenant's invoices
   const totalSpend = invoices.reduce((acc, inv) => acc + (inv.totalAmount || 0), 0);
@@ -58,11 +93,11 @@ export default function DashboardOverview({ invoices = [], onOpenScanModal, setA
 
           <div className="flex flex-wrap items-center gap-3">
             <button
-              onClick={onOpenScanModal}
-              className="flex items-center gap-2 px-5 py-3 rounded-xl bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-700 hover:to-red-700 text-white font-bold text-sm shadow-md shadow-rose-600/20 transition hover:scale-[1.02]"
+              onClick={() => setActiveTab('invoices')}
+              className="flex items-center gap-2 px-5 py-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-sm shadow-sm transition"
             >
-              <ScanLine className="w-5 h-5" />
-              Upload Invoice to OCR
+              <FileText className="w-4 h-4" />
+              Purchase Invoices
             </button>
 
             <button
@@ -145,11 +180,11 @@ export default function DashboardOverview({ invoices = [], onOpenScanModal, setA
           </div>
           <div className="mt-3">
             <div className="flex items-baseline gap-2">
-              <h3 className="text-2xl font-extrabold text-slate-900">GSTR-1</h3>
-              <span className="text-xs font-bold text-rose-700 bg-rose-100 px-2 py-0.5 rounded border border-rose-200">Due 11 Aug</span>
+              <h3 className="text-2xl font-extrabold text-slate-900">{nextDeadline.formName}</h3>
+              <span className="text-xs font-bold text-rose-700 bg-rose-100 px-2 py-0.5 rounded border border-rose-200">{nextDeadline.dueDateLabel}</span>
             </div>
-            <p className="text-xs text-slate-500 mt-1">
-              Monthly outward supplies return
+            <p className="text-xs text-slate-500 mt-1 truncate">
+              {nextDeadline.title}
             </p>
           </div>
         </div>
@@ -159,12 +194,11 @@ export default function DashboardOverview({ invoices = [], onOpenScanModal, setA
       {/* Expense Categorization Breakdown */}
       <ExpenseCategoryChart 
         invoices={invoices} 
-        onOpenScanModal={onOpenScanModal}
         title="Expense Breakdown by Business Category"
         subtitle="Visual analytics on total expenditures grouped by statutory tax and MSME supply categories"
       />
 
-      {/* Main Content Grid: Recent Scanned Invoices + Tax Readiness */}
+      {/* Main Content Grid: Recent Purchase Invoices + Tax Readiness */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         
         {/* Left 2 Cols */}
@@ -173,7 +207,7 @@ export default function DashboardOverview({ invoices = [], onOpenScanModal, setA
             <div>
               <h2 className="text-lg font-bold text-slate-900 flex items-center gap-2">
                 <FileText className="w-5 h-5 text-rose-600" />
-                Recent Scanned Invoices
+                Recent Purchase Invoices
               </h2>
               <p className="text-xs text-slate-500">Invoices for {displayName}</p>
             </div>
@@ -195,14 +229,14 @@ export default function DashboardOverview({ invoices = [], onOpenScanModal, setA
               <div className="space-y-1">
                 <h4 className="text-sm font-bold text-slate-800">No invoices recorded yet for this account</h4>
                 <p className="text-xs text-slate-500 max-w-sm mx-auto">
-                  Click the button below to upload your first vendor bill. BillWise will extract line items, calculate GST, and check ITC eligibility.
+                  Open Purchase Invoices to upload vendor bills and automatically verify GST and ITC eligibility.
                 </p>
               </div>
               <button
-                onClick={onOpenScanModal}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs shadow-sm transition"
+                onClick={() => setActiveTab('invoices')}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs shadow-sm transition"
               >
-                <Plus className="w-4 h-4" /> Upload First Invoice
+                Go to Purchase Invoices <ArrowUpRight className="w-3.5 h-3.5" />
               </button>
             </div>
           ) : (
@@ -256,18 +290,6 @@ export default function DashboardOverview({ invoices = [], onOpenScanModal, setA
                   </div>
                 </div>
               ))}
-            </div>
-          )}
-
-          {invoices.length > 0 && (
-            <div className="pt-2 text-center">
-              <button
-                onClick={onOpenScanModal}
-                className="w-full py-2.5 rounded-xl border border-dashed border-slate-300 hover:border-rose-400 hover:bg-rose-50/50 text-slate-600 hover:text-rose-700 text-xs font-bold transition flex items-center justify-center gap-2"
-              >
-                <ScanLine className="w-4 h-4 text-rose-600" />
-                + Scan & Extract Another Invoice
-              </button>
             </div>
           )}
         </div>

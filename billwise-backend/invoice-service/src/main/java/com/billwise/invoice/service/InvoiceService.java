@@ -95,6 +95,7 @@ public class InvoiceService {
                 if (invoice.getItcAmount() != null) {
                     duplicate.setItcAmount(invoice.getItcAmount());
                 }
+                duplicate.setRcmApplicable(invoice.isRcmApplicable());
                 if (invoice.getRawFileUrl() != null && !invoice.getRawFileUrl().isBlank()) {
                     duplicate.setRawFileUrl(invoice.getRawFileUrl());
                 }

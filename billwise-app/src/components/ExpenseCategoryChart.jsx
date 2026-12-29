@@ -1,7 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { 
   PieChart as LucidePieChart, 
-  ScanLine, 
   TrendingUp, 
   Receipt, 
   Layers, 
@@ -48,7 +47,6 @@ function CustomChartTooltip({ active, payload }) {
 
 export default function ExpenseCategoryChart({ 
   invoices = [], 
-  onOpenScanModal,
   title = "Expense Categorization",
   subtitle = "Breakdown of business spend across statutory MSME categories"
 }) {
@@ -123,19 +121,9 @@ export default function ExpenseCategoryChart({
           <div className="space-y-1">
             <h3 className="text-sm font-extrabold text-slate-900">No expenses recorded yet</h3>
             <p className="text-xs text-slate-500 leading-relaxed">
-              Upload your vendor bills or scan receipts with OCR to automatically generate expense category spend breakdowns and ITC tracking.
+              Add vendor purchase bills in Purchase Invoices to generate expense category spend breakdowns and ITC tracking.
             </p>
           </div>
-          {onOpenScanModal && (
-            <button
-              type="button"
-              onClick={onOpenScanModal}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-700 hover:to-red-700 text-white font-bold text-xs shadow-md shadow-rose-600/20 transition cursor-pointer"
-            >
-              <ScanLine className="w-4 h-4" />
-              <span>Scan & Upload Invoice</span>
-            </button>
-          )}
         </div>
       </div>
     );

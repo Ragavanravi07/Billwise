@@ -34,7 +34,8 @@ export default function InvoiceListTable({
   onOpenScanModal, 
   onSelectInvoice, 
   canManageInvoices, 
-  onRefreshInvoices 
+  onRefreshInvoices,
+  successBanner = null
 }) {
   const { merchantTradeName, role, isSuperAdmin } = useAuth();
   const isAdmin = role === 'ADMIN' || isSuperAdmin;
@@ -283,14 +284,21 @@ export default function InvoiceListTable({
             {canManageInvoices && (
               <button
                 onClick={onOpenScanModal}
-                className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold shadow-sm transition hover:scale-[1.02]"
+                className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold shadow-sm transition"
               >
                 <Plus className="w-3.5 h-3.5" />
-                Scan Invoice
+                Add / Scan Invoice
               </button>
             )}
           </div>
         </div>
+
+        {successBanner && (
+          <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span>{successBanner}</span>
+          </div>
+        )}
 
         {/* Tab Navigation: Invoices Ledger vs Deletion Requests Queue */}
         <div className="flex items-center gap-2 pt-3 border-t border-slate-100">
@@ -348,7 +356,6 @@ export default function InvoiceListTable({
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
             <ExpenseCategoryChart 
               invoices={dateFilter.filteredInvoices} 
-              onOpenScanModal={onOpenScanModal} 
               title={`Expense Breakdown (${dateFilter.activeLabel})`}
               subtitle="Category spend share for the selected date range"
             />
@@ -408,7 +415,7 @@ export default function InvoiceListTable({
                   <h3 className="text-base font-bold text-slate-700">No invoices found</h3>
                   <p className="text-xs text-slate-400 max-w-sm mx-auto">
                     {invoices.length === 0
-                      ? "No invoices recorded yet. Click '+ Scan Invoice' to upload receipts."
+                      ? "No invoices recorded yet. Click '+ Add / Scan Invoice' above to upload a bill."
                       : "No invoices match the selected filter criteria."}
                   </p>
                 </div>

@@ -35,7 +35,6 @@ import {
   Clock,
   Briefcase
 } from 'lucide-react';
-import confetti from 'canvas-confetti';
 
 // Sample Invoices for the Interactive OCR Simulator
 const DEMO_INVOICES = [
@@ -260,15 +259,6 @@ export default function LandingPage({
   const hoursSavedPerMonth = Math.round((monthlyInvoices * 8) / 60); // 8 mins manual entry/verification saved per bill
   const penaltyProtection = Math.round(monthlySpend * 0.02 * 12); // Prevented Section 17(5) wrongful claims
 
-  const handleCelebrateCalculator = () => {
-    confetti({
-      particleCount: 80,
-      spread: 70,
-      origin: { y: 0.65 },
-      colors: ['#e11d48', '#f43f5e', '#10b981', '#fbbf24']
-    });
-  };
-
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 selection:bg-rose-500 selection:text-white relative overflow-hidden">
       
@@ -286,7 +276,7 @@ export default function LandingPage({
           <div className="flex items-center gap-3 cursor-pointer group" onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}>
             <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-rose-600 via-red-500 to-rose-400 p-0.5 shadow-md shadow-rose-500/20 group-hover:scale-105 transition">
               <div className="w-full h-full bg-white rounded-[9px] flex items-center justify-center">
-                <ScanLine className="w-5 h-5 text-rose-600 animate-pulse" />
+                <ScanLine className="w-5 h-5 text-rose-600" />
               </div>
             </div>
             <div>
@@ -916,11 +906,11 @@ export default function LandingPage({
               </div>
 
               <button
-                onClick={handleCelebrateCalculator}
-                className="w-full py-2.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 font-extrabold text-xs border border-rose-200 transition flex items-center justify-center gap-1.5 cursor-pointer"
+                onClick={onNavigateToSignup}
+                className="w-full py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs transition flex items-center justify-center gap-1.5 cursor-pointer"
               >
-                <Sparkles className="w-3.5 h-3.5 text-rose-600" />
-                <span>Simulate Maximum Savings Confetti 🎉</span>
+                <span>Apply Estimate to Your Business</span>
+                <ArrowRight className="w-3.5 h-3.5" />
               </button>
             </div>
 

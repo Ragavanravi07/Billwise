@@ -62,6 +62,7 @@ export default function App() {
   const [selectedInvoice, setSelectedInvoice] = useState(null);
   const [pendingCount, setPendingCount] = useState(0);
   const [salesRefreshTrigger, setSalesRefreshTrigger] = useState(0);
+  const [invoiceSuccessMsg, setInvoiceSuccessMsg] = useState(null);
 
 
   // Synchronize SuperAdmin landing tab
@@ -123,9 +124,12 @@ export default function App() {
   };
 
   const handleInvoiceScanned = (scannedInvoice) => {
-    // If invoice with this id or number already existed, refresh list to show updated single bill
     fetchInvoices();
     setIsScanModalOpen(false);
+    if (scannedInvoice?.invoiceNumber || scannedInvoice?.vendorName) {
+      setInvoiceSuccessMsg(`Purchase invoice ${scannedInvoice.invoiceNumber || ''} (${scannedInvoice.vendorName || 'Vendor'}) saved to ledger.`);
+      setTimeout(() => setInvoiceSuccessMsg(null), 5000);
+    }
   };
 
   const handleSalesInvoiceScanned = (scannedSalesInvoice) => {
@@ -170,7 +174,6 @@ export default function App() {
       <Navbar 
         activeTab={activeTab}
         setActiveTab={setActiveTab}
-        onOpenScanModal={() => handleOpenScanModal(activeTab === 'sales' ? 'sales' : 'purchase')}
         onOpenCopilot={() => setIsCopilotOpen(true)}
         totalInvoicesCount={invoices.length}
         username={username}
@@ -220,7 +223,6 @@ export default function App() {
         {!isSuperAdmin && activeTab === 'overview' && (
           <DashboardOverview 
             invoices={invoices}
-            onOpenScanModal={() => setIsScanModalOpen(true)}
             setActiveTab={setActiveTab}
             onSelectInvoice={(inv) => setSelectedInvoice(inv)}
           />
@@ -230,10 +232,11 @@ export default function App() {
         {!isSuperAdmin && activeTab === 'invoices' && (
           <InvoiceListTable 
             invoices={invoices}
-            onOpenScanModal={() => setIsScanModalOpen(true)}
+            onOpenScanModal={() => handleOpenScanModal('purchase')}
             onSelectInvoice={(inv) => setSelectedInvoice(inv)}
             canManageInvoices={canManageInvoices}
             onRefreshInvoices={fetchInvoices}
+            successBanner={invoiceSuccessMsg}
           />
         )}
 
@@ -251,6 +254,7 @@ export default function App() {
         {/* GSTR-3B Net Liability Tab (Tenant Only) */}
         {!isSuperAdmin && activeTab === 'gstr3b' && (
           <Gstr3bDashboard 
+            merchantGstin={merchant?.gstin || '27AAACA1234F1Z5'}
             onNavigateToSales={() => setActiveTab('sales')}
             onNavigateToGstr1={() => setActiveTab('gstr1')}
           />
@@ -259,6 +263,7 @@ export default function App() {
         {/* GSTR-1 Outward Supplies Report Tab (Tenant Only) */}
         {!isSuperAdmin && activeTab === 'gstr1' && (
           <Gstr1ReportView 
+            merchantGstin={merchant?.gstin || '27AAACA1234F1Z5'}
             onNavigateToSales={() => setActiveTab('sales')}
             onNavigateToGstr3b={() => setActiveTab('gstr3b')}
           />
@@ -294,6 +299,7 @@ export default function App() {
           <div className="w-full max-w-4xl max-h-[90vh] overflow-y-auto">
             <OcrUploadScanner 
               initialScanMode={scanModalMode}
+              merchantGstin={merchant?.gstin || ''}
               onInvoiceScanned={handleInvoiceScanned}
               onSalesInvoiceScanned={handleSalesInvoiceScanned}
               onClose={() => setIsScanModalOpen(false)}

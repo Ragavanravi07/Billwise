@@ -17,13 +17,11 @@ import {
   Calculator,
   PieChart,
   RefreshCw,
-  AlertCircle,
-  ScanLine
+  AlertCircle
 } from 'lucide-react';
 import { salesInvoiceApi } from '../api';
 import { getStateName } from '../utils/gstUtils';
 import SalesInvoiceForm from './SalesInvoiceForm';
-import OcrUploadScanner from './OcrUploadScanner';
 
 export default function SalesInvoiceManagement({
   merchantGstin = '27AAACA1234F1Z5',
@@ -46,7 +44,6 @@ export default function SalesInvoiceManagement({
 
   // Modals
   const [isFormOpen, setIsFormOpen] = useState(false);
-  const [isScanModalOpen, setIsScanModalOpen] = useState(false);
   const [editingInvoice, setEditingInvoice] = useState(null);
   const [viewingInvoice, setViewingInvoice] = useState(null);
   const [deletingId, setDeletingId] = useState(null);
@@ -182,26 +179,16 @@ export default function SalesInvoiceManagement({
           )}
 
           {canManage && (
-            <>
-              <button
-                onClick={() => setIsScanModalOpen(true)}
-                className="flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-bold transition hover:scale-[1.01] cursor-pointer"
-              >
-                <ScanLine className="w-4 h-4 text-rose-600" />
-                <span>Scan Sales Bill</span>
-              </button>
-
-              <button
-                onClick={() => {
-                  setEditingInvoice(null);
-                  setIsFormOpen(true);
-                }}
-                className="flex items-center gap-2 px-4.5 py-2.5 rounded-2xl bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-700 hover:to-red-700 text-white text-xs font-bold shadow-md shadow-rose-600/20 transition hover:scale-[1.01] cursor-pointer"
-              >
-                <Plus className="w-4 h-4" />
-                <span>New Sales Invoice</span>
-              </button>
-            </>
+            <button
+              onClick={() => {
+                setEditingInvoice(null);
+                setIsFormOpen(true);
+              }}
+              className="flex items-center gap-2 px-4.5 py-2.5 rounded-2xl bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-700 hover:to-red-700 text-white text-xs font-bold shadow-md shadow-rose-600/20 transition cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span>New Sales Invoice</span>
+            </button>
           )}
         </div>
       </div>
@@ -353,14 +340,7 @@ export default function SalesInvoiceManagement({
               No outward sales invoices match your active filters. Click "New Sales Invoice" to issue your first bill.
             </p>
             {canManage && (
-              <div className="flex items-center justify-center gap-3">
-                <button
-                  onClick={() => setIsScanModalOpen(true)}
-                  className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-bold transition cursor-pointer"
-                >
-                  <ScanLine className="w-4 h-4 text-rose-600" />
-                  <span>Scan Sales Bill</span>
-                </button>
+              <div className="flex items-center justify-center">
                 <button
                   onClick={() => {
                     setEditingInvoice(null);
@@ -520,22 +500,6 @@ export default function SalesInvoiceManagement({
             fetchSalesData();
           }}
         />
-      )}
-
-      {/* OCR Scanner Modal (Sales Mode) */}
-      {isScanModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-          <div className="w-full max-w-4xl max-h-[90vh] overflow-y-auto">
-            <OcrUploadScanner
-              initialScanMode="sales"
-              onSalesInvoiceScanned={() => {
-                fetchSalesData();
-                setIsScanModalOpen(false);
-              }}
-              onClose={() => setIsScanModalOpen(false)}
-            />
-          </div>
-        </div>
       )}
     </div>
   );

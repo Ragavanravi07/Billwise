@@ -31,8 +31,8 @@ import {
   ChevronUp,
   Receipt
 } from 'lucide-react';
-import confetti from 'canvas-confetti';
 import { createWorker } from 'tesseract.js';
+import { useAuth } from '../context/AuthContext';
 import { invoiceApi, salesInvoiceApi } from '../api';
 import { 
   INDIAN_STATE_CODES, 
@@ -192,8 +192,11 @@ export default function OcrUploadScanner({
   onInvoiceScanned, 
   onSalesInvoiceScanned,
   onClose,
-  initialScanMode = 'purchase'
+  initialScanMode = 'purchase',
+  merchantGstin = ''
 }) {
+  const { merchant } = useAuth();
+  const supplierStateCode = extractStateCode(merchantGstin || merchant?.gstin) || '27';
   const [scanMode, setScanMode] = useState(initialScanMode); // 'purchase' | 'sales'
   const [uploadedFiles, setUploadedFiles] = useState([]);
   const [isScanning, setIsScanning] = useState(false);
@@ -249,12 +252,12 @@ export default function OcrUploadScanner({
       if (newMode === 'sales') {
         const custName = extractedData.customerName || extractedData.vendorName || '';
         const custGst = extractedData.customerGstin || extractedData.gstin || '';
-        const pos = extractedData.placeOfSupply || extractStateCode(custGst) || '27';
+        const pos = extractedData.placeOfSupply || extractStateCode(custGst) || supplierStateCode;
         const supType = extractedData.supplyType || (custGst ? 'B2B' : 'B2C');
         const breakdown = calculateGstBreakdown({
           taxableAmount: extractedData.taxableAmount || 0,
           gstRate: extractedData.gstRate !== undefined ? extractedData.gstRate : 18,
-          supplierStateCode: '27',
+          supplierStateCode,
           customerGstin: custGst,
           placeOfSupply: pos,
           supplyType: supType
@@ -788,11 +791,13 @@ export default function OcrUploadScanner({
     } else if (isBlockedCategory) {
       itcEligibility = "Ineligible (Sec 17(5))";
       itcAmount = 0;
+    } else if (isRcm) {
+      itcEligibility = "Eligible (RCM)";
     }
 
     const custGst = reconciledFields.customerGstin || (scanMode === 'sales' ? '' : reconciledFields.gstin) || '';
     const custName = reconciledFields.customerName || (scanMode === 'sales' ? (reconciledFields.vendorName || 'Walk-in Customer') : reconciledFields.vendorName) || '';
-    const pos = extractStateCode(custGst) || '27';
+    const pos = extractStateCode(custGst) || supplierStateCode;
     const supType = custGst ? 'B2B' : 'B2C';
 
     let salesTaxBreakdown = null;
@@ -800,7 +805,7 @@ export default function OcrUploadScanner({
       salesTaxBreakdown = calculateGstBreakdown({
         taxableAmount: reconciledFields.taxableAmount || 0,
         gstRate: reconciledFields.gstRate !== undefined ? reconciledFields.gstRate : 18,
-        supplierStateCode: '27',
+        supplierStateCode,
         customerGstin: custGst,
         placeOfSupply: pos,
         supplyType: supType
@@ -918,6 +923,21 @@ export default function OcrUploadScanner({
       updated.isArithmeticValid = true;
     }
 
+    if (!isBos) {
+      const taxTotal = Math.round(((updated.cgst || 0) + (updated.sgst || 0) + (updated.igst || 0)) * 100) / 100;
+      const isBlockedCategory = updated.category === 'Food & Entertainment' || updated.category === 'Insurance';
+      if (isBlockedCategory) {
+        updated.itcEligibility = 'Ineligible (Sec 17(5))';
+        updated.itcAmount = 0;
+      } else if (isRcm) {
+        updated.itcEligibility = 'Eligible (RCM)';
+        updated.itcAmount = taxTotal;
+      } else {
+        updated.itcEligibility = 'Eligible';
+        updated.itcAmount = taxTotal;
+      }
+    }
+
     setExtractedData(updated);
   };
 
@@ -929,13 +949,13 @@ export default function OcrUploadScanner({
       const taxable = fieldName === 'taxableAmount' ? (parseFloat(value) || 0) : (updated.taxableAmount || 0);
       const rate = fieldName === 'gstRate' ? (Number(value) || 0) : (updated.gstRate !== undefined ? updated.gstRate : 18);
       const custGst = fieldName === 'customerGstin' || fieldName === 'gstin' ? String(value).toUpperCase() : (updated.customerGstin || updated.gstin || '');
-      const pos = fieldName === 'placeOfSupply' ? value : (updated.placeOfSupply || extractStateCode(custGst) || '27');
+      const pos = fieldName === 'placeOfSupply' ? value : (updated.placeOfSupply || extractStateCode(custGst) || supplierStateCode);
       const supType = fieldName === 'supplyType' ? value : (updated.supplyType || (custGst ? 'B2B' : 'B2C'));
 
       const breakdown = calculateGstBreakdown({
         taxableAmount: taxable,
         gstRate: rate,
-        supplierStateCode: '27',
+        supplierStateCode,
         customerGstin: custGst,
         placeOfSupply: pos,
         supplyType: supType
@@ -1041,16 +1061,11 @@ export default function OcrUploadScanner({
           totalAmount: Number(extractedData.totalAmount) || 0,
           supplyType: extractedData.supplyType || (extractedData.customerGstin ? 'B2B' : 'B2C'),
           status: 'Issued',
-          placeOfSupply: extractedData.placeOfSupply || extractStateCode(extractedData.customerGstin) || '27',
+          placeOfSupply: extractedData.placeOfSupply || extractStateCode(extractedData.customerGstin) || supplierStateCode,
           notes: (extractedData.notes || 'Created via Invoice OCR Scan').trim()
         };
 
         const savedSalesInvoice = await salesInvoiceApi.create(salesPayload);
-        confetti({
-          particleCount: 80,
-          spread: 60,
-          origin: { y: 0.6 }
-        });
         if (onSalesInvoiceScanned) {
           onSalesInvoiceScanned(savedSalesInvoice);
         } else if (onInvoiceScanned) {
@@ -1080,11 +1095,6 @@ export default function OcrUploadScanner({
 
     try {
       const savedInvoice = await invoiceApi.create(invoicePayload);
-      confetti({
-        particleCount: 80,
-        spread: 60,
-        origin: { y: 0.6 }
-      });
       if (onInvoiceScanned) onInvoiceScanned(savedInvoice);
       if (onClose) onClose();
     } catch (err) {
@@ -1101,7 +1111,7 @@ export default function OcrUploadScanner({
       <div className="flex items-center justify-between border-b border-slate-100 pb-4">
         <div className="flex items-center gap-3">
           <div className="w-10 h-10 rounded-xl bg-rose-50 border border-rose-100 flex items-center justify-center text-rose-600">
-            <Cpu className="w-5 h-5 animate-pulse" />
+            <Cpu className="w-5 h-5" />
           </div>
           <div>
             <h2 className="text-xl font-extrabold text-slate-900 flex items-center gap-2">
@@ -1173,7 +1183,7 @@ export default function OcrUploadScanner({
             {/* Camera Viewfinder Header */}
             <div className="px-6 py-4 bg-slate-950/80 border-b border-slate-800 flex items-center justify-between z-10">
               <div className="flex items-center gap-2.5 text-white">
-                <Camera className="w-5 h-5 text-rose-500 animate-pulse" />
+                <Camera className="w-5 h-5 text-rose-500" />
                 <span className="text-sm font-bold">Align Invoice in Viewfinder</span>
               </div>
               
@@ -1305,7 +1315,7 @@ export default function OcrUploadScanner({
                 {orderingReview.confidence === 'LOW_UNCONFIRMED' ? (
                   <AlertCircle className="w-5 h-5" />
                 ) : (
-                  <Sparkles className="w-5 h-5 text-emerald-600 animate-bounce" />
+                  <Sparkles className="w-5 h-5 text-emerald-600" />
                 )}
               </div>
               
@@ -1913,12 +1923,12 @@ export default function OcrUploadScanner({
                     onChange={(e) => {
                       const clean = e.target.value.toUpperCase().trim();
                       if (scanMode === 'sales') {
-                        const detectedState = clean.length >= 2 && /^\d{2}/.test(clean) ? clean.substring(0, 2) : (extractedData.placeOfSupply || '27');
+                        const detectedState = clean.length >= 2 && /^\d{2}/.test(clean) ? clean.substring(0, 2) : (extractedData.placeOfSupply || supplierStateCode);
                         const supType = clean ? 'B2B' : (extractedData.supplyType || 'B2C');
                         const breakdown = calculateGstBreakdown({
                           taxableAmount: extractedData.taxableAmount || 0,
                           gstRate: extractedData.gstRate !== undefined ? extractedData.gstRate : 18,
-                          supplierStateCode: '27',
+                          supplierStateCode,
                           customerGstin: clean,
                           placeOfSupply: detectedState,
                           supplyType: supType
@@ -2020,9 +2030,9 @@ export default function OcrUploadScanner({
                           const breakdown = calculateGstBreakdown({
                             taxableAmount: extractedData.taxableAmount || 0,
                             gstRate: extractedData.gstRate !== undefined ? extractedData.gstRate : 18,
-                            supplierStateCode: '27',
+                            supplierStateCode,
                             customerGstin: extractedData.customerGstin || extractedData.gstin || '',
-                            placeOfSupply: extractedData.placeOfSupply || '27',
+                            placeOfSupply: extractedData.placeOfSupply || supplierStateCode,
                             supplyType: newType
                           });
                           setExtractedData({
@@ -2048,17 +2058,17 @@ export default function OcrUploadScanner({
                       <label className="text-slate-600 font-semibold flex items-center justify-between">
                         <span>Place of Supply (State)</span>
                         <span className="text-[10px] text-slate-500 font-mono">
-                          POS: {extractedData.placeOfSupply || '27'}
+                          POS: {extractedData.placeOfSupply || supplierStateCode}
                         </span>
                       </label>
                       <select
-                        value={extractedData.placeOfSupply || '27'}
+                        value={extractedData.placeOfSupply || supplierStateCode}
                         onChange={(e) => {
                           const newPos = e.target.value;
                           const breakdown = calculateGstBreakdown({
                             taxableAmount: extractedData.taxableAmount || 0,
                             gstRate: extractedData.gstRate !== undefined ? extractedData.gstRate : 18,
-                            supplierStateCode: '27',
+                            supplierStateCode,
                             customerGstin: extractedData.customerGstin || extractedData.gstin || '',
                             placeOfSupply: newPos,
                             supplyType: extractedData.supplyType || (extractedData.customerGstin ? 'B2B' : 'B2C')
@@ -2093,7 +2103,21 @@ export default function OcrUploadScanner({
                   </label>
                   <select
                     value={extractedData.category}
-                    onChange={(e) => setExtractedData({ ...extractedData, category: e.target.value })}
+                    onChange={(e) => {
+                      const nextCat = e.target.value;
+                      if (extractedData.documentType === 'bill_of_supply') {
+                        setExtractedData({ ...extractedData, category: nextCat });
+                        return;
+                      }
+                      const taxSum = Math.round(((extractedData.cgst || 0) + (extractedData.sgst || 0) + (extractedData.igst || 0)) * 100) / 100;
+                      const isBlocked = nextCat === 'Food & Entertainment' || nextCat === 'Insurance';
+                      setExtractedData({
+                        ...extractedData,
+                        category: nextCat,
+                        itcEligibility: isBlocked ? 'Ineligible (Sec 17(5))' : (extractedData.rcmApplicable ? 'Eligible (RCM)' : 'Eligible'),
+                        itcAmount: isBlocked ? 0 : taxSum
+                      });
+                    }}
                     className="w-full mt-1 px-3 py-2 rounded-lg bg-slate-50 border border-slate-300 text-slate-900 font-semibold focus:border-rose-500 outline-none"
                   >
                     {CATEGORY_OPTIONS.map((cat) => (
@@ -2159,9 +2183,9 @@ export default function OcrUploadScanner({
                         const breakdown = calculateGstBreakdown({
                           taxableAmount: val,
                           gstRate: extractedData.gstRate !== undefined ? extractedData.gstRate : 18,
-                          supplierStateCode: '27',
+                          supplierStateCode,
                           customerGstin: extractedData.customerGstin || extractedData.gstin || '',
-                          placeOfSupply: extractedData.placeOfSupply || '27',
+                          placeOfSupply: extractedData.placeOfSupply || supplierStateCode,
                           supplyType: extractedData.supplyType || (extractedData.customerGstin ? 'B2B' : 'B2C')
                         });
                         setExtractedData({
@@ -2226,9 +2250,9 @@ export default function OcrUploadScanner({
                         const breakdown = calculateGstBreakdown({
                           taxableAmount: extractedData.taxableAmount || 0,
                           gstRate: rate,
-                          supplierStateCode: '27',
+                          supplierStateCode,
                           customerGstin: extractedData.customerGstin || extractedData.gstin || '',
-                          placeOfSupply: extractedData.placeOfSupply || '27',
+                          placeOfSupply: extractedData.placeOfSupply || supplierStateCode,
                           supplyType: extractedData.supplyType || (extractedData.customerGstin ? 'B2B' : 'B2C')
                         });
                         setExtractedData({
@@ -2307,7 +2331,7 @@ export default function OcrUploadScanner({
                   <div className="flex items-center justify-between text-xs font-semibold mb-1">
                     <span className="text-slate-600">Output GST Liability Summary</span>
                     <span className="text-[10px] px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 font-bold border border-indigo-200">
-                      {extractedData.placeOfSupply && extractedData.placeOfSupply !== '27' ? 'Inter-State Supply (IGST)' : 'Intra-State Supply (CGST+SGST)'}
+                      {extractedData.placeOfSupply && extractedData.placeOfSupply !== supplierStateCode ? 'Inter-State Supply (IGST)' : 'Intra-State Supply (CGST+SGST)'}
                     </span>
                   </div>
                   <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5 text-xs">

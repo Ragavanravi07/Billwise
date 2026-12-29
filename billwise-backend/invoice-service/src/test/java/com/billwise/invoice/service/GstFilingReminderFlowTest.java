@@ -3,9 +3,11 @@ package com.billwise.invoice.service;
 import com.billwise.invoice.dto.InvoiceDtos.VlmExtractionRequest;
 import com.billwise.invoice.dto.InvoiceDtos.VlmExtractionResponse;
 import com.billwise.invoice.entity.GstReminderPreference;
+import com.billwise.invoice.entity.SalesInvoice;
 import com.billwise.invoice.repository.GstDeadlineRepository;
 import com.billwise.invoice.repository.GstReminderPreferenceRepository;
 import com.billwise.invoice.repository.InvoiceRepository;
+import com.billwise.invoice.repository.SalesInvoiceRepository;
 import com.billwise.invoice.security.AuthenticatedUser;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
@@ -23,7 +25,9 @@ import org.springframework.test.web.client.ExpectedCount;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.RestTemplate;
 
+import java.math.BigDecimal;
 import java.time.Duration;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -41,6 +45,8 @@ class GstFilingReminderFlowTest {
     private GstDeadlineRepository gstDeadlineRepository;
     @Mock
     private InvoiceRepository invoiceRepository;
+    @Mock
+    private SalesInvoiceRepository salesInvoiceRepository;
     @Mock
     private GstReminderPreferenceRepository reminderPreferenceRepository;
     @Mock
@@ -99,6 +105,7 @@ class GstFilingReminderFlowTest {
         GstDeadlineService deadlineService = new GstDeadlineService(
                 gstDeadlineRepository,
                 invoiceRepository,
+                salesInvoiceRepository,
                 reminderPreferenceRepository,
                 emailService,
                 gstrSummaryService,
@@ -125,7 +132,18 @@ class GstFilingReminderFlowTest {
         storedPref.setFilingFrequency("MONTHLY");
         storedPref.setCustomReminderEmail("cfo@apex.in");
         when(reminderPreferenceRepository.findById("merch-1")).thenReturn(Optional.of(storedPref));
+
+        SalesInvoice fySale = new SalesInvoice();
+        fySale.setTaxableAmount(new BigDecimal("125000.00"));
+        fySale.setStatus("Issued");
+        fySale.setInvoiceDate(LocalDate.now());
+        when(salesInvoiceRepository.findByMerchantId("merch-1")).thenReturn(List.of(fySale));
         when(invoiceRepository.findByMerchantId("merch-1")).thenReturn(List.of());
+
+        Map<String, Object> personalized = deadlineService.getPersonalizedDeadlines(user);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> turnoverStats = (Map<String, Object>) personalized.get("turnoverStats");
+        assertEquals(new BigDecimal("125000.00"), turnoverStats.get("currentFyTurnover"));
 
         Map<String, Object> dispatchResp = deadlineService.triggerFilingReminder(user, null, null);
         assertEquals(true, dispatchResp.get("sentViaEmail"));

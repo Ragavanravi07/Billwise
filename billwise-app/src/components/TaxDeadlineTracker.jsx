@@ -179,7 +179,7 @@ export default function TaxDeadlineTracker() {
       <div className="glass-panel rounded-3xl p-6 sm:p-8 border border-rose-200 shadow-xs flex flex-col lg:flex-row items-start lg:items-center justify-between gap-6">
         <div className="space-y-1.5 max-w-2xl">
           <div className="flex items-center gap-2 text-rose-600 text-xs font-bold uppercase tracking-wider">
-            <CalendarClock className="w-4 h-4 text-rose-600 animate-pulse" />
+            <CalendarClock className="w-4 h-4 text-rose-600" />
             Statutory GST Filing Calendar & Compliance Engine
           </div>
           <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight">
@@ -411,7 +411,7 @@ export default function TaxDeadlineTracker() {
                       {item.frequency}
                     </span>
                     {isNear && (
-                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 border border-rose-300 animate-pulse">
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 border border-rose-300">
                         3-Day Alert
                       </span>
                     )}
@@ -449,7 +449,7 @@ export default function TaxDeadlineTracker() {
                   <div className="flex items-center justify-between text-xs pt-1.5 border-t border-slate-100">
                     <span className="text-slate-500">Time Remaining:</span>
                     <span className={`font-extrabold flex items-center gap-1 font-mono ${
-                      item.daysRemaining <= 3 ? 'text-rose-600 animate-pulse' : 'text-slate-800'
+                      item.daysRemaining <= 3 ? 'text-rose-600' : 'text-slate-800'
                     }`}>
                       <Clock className="w-3.5 h-3.5" />
                       {item.daysRemaining} Days

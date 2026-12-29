@@ -46,7 +46,7 @@ export default function SalesInvoiceForm({
   // Form State
   const [customerName, setCustomerName] = useState(invoice?.customerName || '');
   const [customerGstin, setCustomerGstin] = useState(invoice?.customerGstin || '');
-  const [supplyType, setSupplyType] = useState(invoice?.supplyType || (invoice?.customerGstin ? 'B2B' : 'B2B'));
+  const [supplyType, setSupplyType] = useState(invoice?.supplyType || (invoice?.customerGstin ? 'B2B' : 'B2C'));
   const [invoiceNumber, setInvoiceNumber] = useState(
     invoice?.invoiceNumber || `INV-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`
   );
@@ -118,7 +118,16 @@ export default function SalesInvoiceForm({
       return;
     }
 
-    if (supplyType === 'B2B' && customerGstin && !isValidGstinFormat(customerGstin)) {
+    if (supplyType === 'B2B') {
+      if (!customerGstin.trim()) {
+        setFormError('Customer GSTIN is required for B2B sales invoices. For unregistered buyers, select B2C Supply.');
+        return;
+      }
+      if (!isValidGstinFormat(customerGstin)) {
+        setFormError('Customer GSTIN format is invalid. Should be 15 characters (e.g. 27AAACT2727Q1ZW).');
+        return;
+      }
+    } else if (customerGstin && !isValidGstinFormat(customerGstin)) {
       setFormError('Customer GSTIN format is invalid. Should be 15 characters (e.g. 27AAACT2727Q1ZW).');
       return;
     }

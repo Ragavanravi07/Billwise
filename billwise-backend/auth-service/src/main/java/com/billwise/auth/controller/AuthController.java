@@ -662,6 +662,8 @@ public class AuthController {
                     Map<String, Object> item = new LinkedHashMap<>();
                     item.put("merchantId", merchantId);
                     item.put("tradeName", tradeName);
+                    item.put("gstin", merchant.getGstin());
+                    item.put("stateCode", merchant.getStateCode());
                     item.put("email", u.getEmail().trim());
                     item.put("username", u.getUsername());
                     item.put("role", u.getRole().name());
@@ -673,6 +675,8 @@ public class AuthController {
                 Map<String, Object> fallback = new LinkedHashMap<>();
                 fallback.put("merchantId", merchantId);
                 fallback.put("tradeName", tradeName);
+                fallback.put("gstin", merchant.getGstin());
+                fallback.put("stateCode", merchant.getStateCode());
                 fallback.put("email", merchant.getContactEmail().trim());
                 fallback.put("username", merchant.getAdminUsername());
                 fallback.put("role", "MERCHANT_CONTACT");
